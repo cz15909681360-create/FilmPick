@@ -101,7 +101,7 @@ sealed class Catalog
 {
     private static readonly HashSet<string> Photos = new([".jpg", ".jpeg", ".png"], Paths.Comparer);
     private static readonly HashSet<string> Raw = new([".nef", ".nrw", ".cr2", ".cr3", ".arw", ".raf", ".dng"], Paths.Comparer);
-    private static readonly HashSet<string> Videos = new([".mp4", ".mov"], Paths.Comparer);
+    private static readonly HashSet<string> Videos = new([".mp4", ".mov", ".mxf"], Paths.Comparer);
     private static readonly HashSet<string> Sidecars = new([".lrf", ".srt", ".xml", ".xmp", ".acr", ".lrv", ".thm", ".aae", ".vtt", ".ass", ".scc", ".json"], Paths.Comparer);
     public Dictionary<string, MediaFile> Files { get; } = new(Paths.Comparer);
     public Dictionary<string, Kind> Main { get; } = new(Paths.Comparer);
@@ -111,6 +111,7 @@ sealed class Catalog
     public List<string> Warnings { get; } = [];
     public List<string> Ordered { get; } = [];
     public static bool IsRaw(string path) => Raw.Contains(Path.GetExtension(path));
+    public static bool IsMxf(string path) => Paths.Comparer.Equals(Path.GetExtension(path), ".mxf");
     public static string MediaFilter => string.Join(";", Photos.Concat(Raw).Concat(Videos).Order(Paths.Comparer).Select(ext => "*" + ext));
     public string GroupOf(string path) => Pairs.TryGetValue(path, out var group) ? group : path;
 

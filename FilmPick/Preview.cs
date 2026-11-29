@@ -53,7 +53,7 @@ sealed class VideoHost : HwndHost
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
 }
 
-record VideoFrame(long Ticket, string Decoder, double Duration, string? Error);
+record VideoFrame(long Ticket, string Decoder, double Duration, string? Error, CaptureMetadata? OriginalMxf = null);
 record VideoLut(long Revision, string? Path);
 record VideoCapture(long Ticket, string? Text, double Scale, CaptureMetadata? Metadata, CaptureSrt? Track);
 enum VideoDecodeMode { Default, Compatible, Software }
@@ -320,13 +320,14 @@ sealed partial class VideoPlayer : IDisposable
                         FinishBackstep();
                         seeking = false;
                         if (shown) break;
-                        if (StringProperty(handle, "video-format") is null)
+                        if (StringProperty(handle, "video-format") is not { } codec)
                             report(new(active.Ticket, "", 0, "找不到视频轨道。"));
                         else
                         {
                             var decoder = StringProperty(handle, "hwdec-current") ?? "no";
                             Volatile.Write(ref transportTicket, active.Ticket);
-                            report(new(active.Ticket, decoder, Double(handle, "duration"), null));
+                            report(new(active.Ticket, decoder, Double(handle, "duration"), null,
+                                Catalog.IsMxf(active.Path) ? ReadMxfFrame(handle, codec) : null));
                             if (active.Resume && Volatile.Read(ref latest) == null) Command(handle, "set", "pause", "no");
                         }
                         shown = true;
@@ -458,6 +459,21 @@ sealed partial class VideoPlayer : IDisposable
         if (buffer == IntPtr.Zero) return null;
         try { return Marshal.PtrToStringUTF8(buffer); }
         finally { mpv_free(buffer); }
+    }
+
+    private static CaptureMetadata ReadMxfFrame(IntPtr handle, string codec)
+    {
+        const string decoded = "video-dec-params/";
+        var width = Number(handle, decoded + "w", 4);
+        var height = Number(handle, decoded + "h", 4);
+        var fps = Double(handle, "container-fps");
+        return CaptureMetadata.Empty with
+        {
+            Resolution = width > 0 && height > 0 ? $"{width} × {height}" : null,
+            Fps = fps > 0 && double.IsFinite(fps) ? fps.ToString("0.##", CultureInfo.InvariantCulture) + " fps" : null,
+            Video = VideoSpec.FromMxfDecoder(codec, StringProperty(handle, decoded + "pixelformat"),
+                StringProperty(handle, decoded + "primaries"), StringProperty(handle, decoded + "gamma"))
+        };
     }
 
     private static double Double(IntPtr handle, string name)

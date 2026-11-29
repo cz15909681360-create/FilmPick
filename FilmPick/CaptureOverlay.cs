@@ -8,6 +8,7 @@ public partial class MainWindow
     private CancellationTokenSource? trackCancellation;
     private CaptureInput? trackInput;
     private CaptureSrt? activeTrack;
+    private (CaptureInput Input, CaptureMetadata Metadata)? originalFrame;
 
     private void ToggleCaptureButton(object sender, RoutedEventArgs args) => ToggleCapture();
 
@@ -42,11 +43,12 @@ public partial class MainWindow
             activeTrack = null;
             if (trackInput is { } input) LoadCaptureTrack(input);
         }
-        var text = CaptureText(data?.Metadata, null, captureLoading, view == Kind.Video);
+        var metadata = OverlayMetadata(row.Relative);
+        var text = CaptureText(metadata, null, captureLoading, view == Kind.Video);
         if (view == Kind.Video)
         {
             PhotoCapture.Visibility = Visibility.Collapsed;
-            player?.SetCapture(ticket, text, VisualTreeHelper.GetDpi(Viewport).DpiScaleY, data?.Metadata, activeTrack);
+            player?.SetCapture(ticket, text, VisualTreeHelper.GetDpi(Viewport).DpiScaleY, metadata, activeTrack);
             return;
         }
 
@@ -60,6 +62,15 @@ public partial class MainWindow
         PhotoCapture.MaxHeight = Math.Max(1, height - 16);
         PhotoCapture.ClipToBounds = true;
         PhotoCaptureText.Text = text;
+    }
+
+    private CaptureMetadata? OverlayMetadata(string relative)
+    {
+        var metadata = capture.GetValueOrDefault(relative)?.Metadata;
+        if (originalFrame is not { } frame || root == null || !catalog.Files.TryGetValue(relative, out var source) ||
+            frame.Input.Stamp != source.Stamp || !Paths.Comparer.Equals(frame.Input.Absolute, Paths.Below(root, relative)))
+            return metadata;
+        return metadata?.Fill(frame.Metadata) ?? frame.Metadata;
     }
 
     private async void LoadCaptureTrack(CaptureInput input)
@@ -89,12 +100,13 @@ public partial class MainWindow
         var colorSpecs = video ? Join(metadata.Video?.BitDepth is { } depth ? $"{depth} bit" : "位深未知",
             metadata.Video?.Chroma ?? "色度未知",
             VideoColors.Display(metadata.CameraColor ?? metadata.Video?.ContainerColor)) : "";
+        var bitrate = video ? metadata.AverageBitrate ?? "总平均码率未知" : "";
         var flight = timed?.Flight;
         var altitude = Join(FormatFlight(flight?.RelativeAltitude, "相对高度 {0:0.0} m"),
             FormatFlight(flight?.AbsoluteAltitude, "绝对高度 {0:0.0} m"), FormatFlight(flight?.Speed, "速度 {0:0.0} m/s"));
         var coordinates = Join(FormatFlight(flight?.Latitude, "纬度 {0:0.000000}"),
             FormatFlight(flight?.Longitude, "经度 {0:0.000000}"));
-        return string.Join('\n', new[] { date, model, values, specs, colorSpecs, altitude, coordinates }.Where(line => line.Length > 0));
+        return string.Join('\n', new[] { date, model, values, specs, colorSpecs, bitrate, altitude, coordinates }.Where(line => line.Length > 0));
     }
 
     private static string? FormatFlight(double? value, string format) => value is { } number

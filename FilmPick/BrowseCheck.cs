@@ -268,7 +268,10 @@ public partial class MainWindow
             await OpenRoot(Directory.CreateDirectory(Path.Combine(appData, "空目录")).FullName);
             Check(rows.Count == 0 && !SwitchEmptyMode.IsVisible, "空目录不显示切换按钮");
             await CheckDroppedAssets();
-            File.WriteAllText(output, "PASS: WPF browse, grades and multi-undo, archive, file drop, codec, chroma, bit depth, color, focal length, Tab, timed DJI data, LRF and software retry.");
+            var mxfChecked = File.Exists(Path.Combine(fixture, "avc-intra.MXF"));
+            if (mxfChecked) await CheckMxf();
+            File.WriteAllText(output, "PASS: WPF browse, grades and multi-undo, archive, file drop, codec, chroma, bit depth, color, focal length, Tab, timed DJI data, LRF and software retry." +
+                (mxfChecked ? "\nPASS: MXF playback, original parameters and average bitrate, proxy, and copy archive." : ""));
             Application.Current.Shutdown(0);
 
             async Task CheckDroppedAssets()
@@ -312,6 +315,54 @@ public partial class MainWindow
                 await OpenDrop([added]);
                 Check(Paths.Comparer.Equals(root, media) && Queue.SelectedItem is Row { Relative: @"子目录\新照片.jpg" },
                     "定位到新出现的递归子目录素材");
+            }
+
+            async Task CheckMxf()
+            {
+                const string clip = "机内.MXF";
+                const string proxyName = "机内.LRF";
+                var folder = Directory.CreateDirectory(Path.Combine(appData, "MXF 样片")).FullName;
+                var path = Path.Combine(folder, clip);
+                File.Copy(Path.Combine(fixture, "avc-intra.MXF"), path);
+                File.Copy(Path.Combine(fixture, "HEVC_00.LRF"), Path.Combine(folder, proxyName));
+                var bad = Path.Combine(folder, "损坏.mxf");
+                File.WriteAllText(bad, "invalid MXF");
+                var audioOnly = Path.Combine(fixture, "audio-only.mxf");
+                if (File.Exists(audioOnly)) File.Copy(audioOnly, Path.Combine(folder, "音频轨.mxf"));
+                await OpenDrop([path]);
+                await WaitUntil(() => !captureLoading && readyTicket == ticket, "打开 MXF 原片");
+                var original = OverlayMetadata(clip);
+                Check(view == Kind.Video && videoReady && MediaName.Text == clip &&
+                    original is { Resolution: "640 × 360", Fps: "25 fps", Video: { Codec: "H.264", Chroma: "4:2:2", BitDepth: 10 } } &&
+                    original.AverageBitrate == (CaptureMetadata.Empty with
+                    {
+                        FileBytes = new FileInfo(path).Length, DurationSeconds = 2
+                    }).AverageBitrate, "MXF 定位、原片规格与总平均码率");
+                ToggleProxy();
+                await WaitForPicture(ticket, "blue");
+                Check(usingProxy && OverlayMetadata(clip) == original, "切到 LRF 后保留原片规格和码率");
+                await OpenDrop([bad]);
+                await WaitUntil(() => readyTicket == ticket && frameError != null, "坏 MXF 仍可定位");
+                Check(!videoReady && PickButton.IsEnabled, "坏 MXF 仍可标记");
+                if (File.Exists(audioOnly))
+                {
+                    await OpenDrop([Path.Combine(folder, "音频轨.mxf")]);
+                    await WaitUntil(() => readyTicket == ticket && frameError != null, "仅音轨 MXF");
+                    Check(!videoReady && PickButton.IsEnabled, "仅音轨 MXF 仍可标记");
+                }
+                await OpenDrop([path]);
+                await WaitUntil(() => readyTicket == ticket && videoReady, "错误后恢复播放");
+                session.AutoAdvance = false;
+                SetMark(Mark.Pick);
+                var expected = new[] { clip, proxyName }.ToDictionary(name => name,
+                    name => SHA256.HashData(File.ReadAllBytes(Path.Combine(folder, name))));
+                await StopVideo();
+                var groups = archive!.Plan(catalog, session, GetMark);
+                var copy = await Task.Run(() => archive.Run(groups));
+                Check(copy.Completed == 1 && copy.Issues.Count == 0 && expected.All(entry =>
+                    SHA256.HashData(File.ReadAllBytes(archive.Destination(Mark.Pick, entry.Key))).SequenceEqual(entry.Value) &&
+                    SHA256.HashData(File.ReadAllBytes(Path.Combine(folder, entry.Key))).SequenceEqual(entry.Value)),
+                    "MXF 与代理原样复制");
             }
         }
         catch (Exception error)

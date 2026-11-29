@@ -201,6 +201,7 @@ public partial class MainWindow : Window
 
     private void ShowCurrent()
     {
+        originalFrame = null;
         CancelTransportInput();
         StopPhotoPreview();
         ticket++;
@@ -374,6 +375,16 @@ public partial class MainWindow : Window
             return;
         }
         duration = result.Duration;
+        if (!usingProxy && root != null && videoLoad is { } current &&
+            catalog.Files.TryGetValue(current.Relative, out var source))
+        {
+            var metadata = (result.OriginalMxf ?? CaptureMetadata.Empty) with
+            {
+                DurationSeconds = result.Duration > 0 && double.IsFinite(result.Duration) ? result.Duration : null,
+                FileBytes = source.Stamp.Length
+            };
+            originalFrame = (new(Paths.Below(root, current.Relative), source.Stamp), metadata);
+        }
         updatingTimeline = true;
         Timeline.Maximum = Math.Max(duration, .001);
         updatingTimeline = false;

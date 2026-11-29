@@ -1,10 +1,65 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace FilmPick;
 
 record VideoSpec(string? Codec, string? Chroma, VideoColor? ContainerColor = null, int? BitDepth = null)
 {
+    private static readonly Regex PlanarYuv = new(
+        @"^yuvj?(420|422|444)p(?:(9|10|12|14|16)(?:le|be)?)?$", RegexOptions.CultureInvariant);
+
+    public VideoSpec Fill(VideoSpec? other) => other == null ? this : new(Codec ?? other.Codec,
+        Chroma ?? other.Chroma, ContainerColor ?? other.ContainerColor, BitDepth ?? other.BitDepth);
+
+    public static string? MxfPictureTrack(JsonElement tags)
+    {
+        var tracks = tags.EnumerateObject().Where(p => p.Name.StartsWith("Track", StringComparison.Ordinal) &&
+            p.Name.EndsWith(":ImageWidth", StringComparison.Ordinal) && Number(tags, p.Name) > 0)
+            .Select(p => p.Name[..^"ImageWidth".Length])
+            .Where(prefix => Number(tags, prefix + "ImageHeight") > 0).Take(2).ToArray();
+        return tracks.Length == 1 ? tracks[0] : null;
+    }
+
+    public static VideoSpec FromMxfPicture(JsonElement tags, string prefix)
+    {
+        var chroma = (Number(tags, prefix + "HorizontalSubsampling"), Number(tags, prefix + "VerticalSub-sampling")) switch
+        {
+            (2, 2) => "4:2:0",
+            (2, 1) => "4:2:2",
+            (1, 1) => "4:4:4",
+            _ => null
+        };
+        var depth = Number(tags, prefix + "ComponentDepth");
+        return new(null, chroma, BitDepth: depth is >= 8 and <= 16 ? depth : null);
+    }
+
+    public static VideoSpec FromMxfDecoder(string codec, string? pixelFormat, string? primaries, string? transfer)
+    {
+        var match = PlanarYuv.Match(pixelFormat ?? "");
+        var chroma = match.Groups[1].Value switch { "420" => "4:2:0", "422" => "4:2:2", "444" => "4:4:4", _ => null };
+        int? depth = match.Success ? int.TryParse(match.Groups[2].Value, out var bits) ? bits : 8 : null;
+        var color = transfer switch
+        {
+            "bt.1886" when primaries == "bt.709" => VideoColor.Tagged709,
+            "hlg" => VideoColor.TaggedHlg,
+            "pq" => VideoColor.TaggedPq,
+            _ => (VideoColor?)null
+        };
+        return new(codec switch
+        {
+            "h264" => "H.264",
+            "mpeg2video" => "MPEG-2",
+            "dnxhd" => "DNxHD/DNxHR",
+            "hevc" => "HEVC",
+            "prores" => "ProRes",
+            _ => codec
+        }, chroma, color, depth);
+    }
+
+    private static int? Number(JsonElement tags, string name) => tags.TryGetProperty(name, out var value) &&
+        value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : null;
+
     public static VideoSpec? Parse(JsonElement tags)
     {
         var tracks = tags.EnumerateObject().Where(p => p.Name.StartsWith("Track", StringComparison.Ordinal) &&

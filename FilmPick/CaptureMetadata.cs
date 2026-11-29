@@ -82,7 +82,7 @@ record Exposure(string? Shutter = null, string? Aperture = null, string? Iso = n
 
 record CaptureMetadata(CaptureDate? Date, CaptureDate? ContainerDate, string? Camera, string? Lens,
     Exposure Exposure, string? Resolution, string? Fps, int? Rating, bool Failed = false, Mark? Flag = null,
-    VideoSpec? Video = null, VideoColor? CameraColor = null)
+    VideoSpec? Video = null, VideoColor? CameraColor = null, double? DurationSeconds = null, long? FileBytes = null)
 {
     public static CaptureMetadata Empty { get; } = new(null, null, null, null, new(), null, null, null);
     public static CaptureMetadata Unreadable { get; } = Empty with { Failed = true };
@@ -90,7 +90,21 @@ record CaptureMetadata(CaptureDate? Date, CaptureDate? ContainerDate, string? Ca
     public CaptureMetadata Fill(CaptureMetadata other) => new(Date ?? other.Date, ContainerDate ?? other.ContainerDate,
         Camera ?? other.Camera, Lens ?? other.Lens, Exposure.Fill(other.Exposure),
         Resolution ?? other.Resolution, Fps ?? other.Fps, Rating ?? other.Rating, Failed && other.Failed,
-        Flag ?? other.Flag, Video ?? other.Video, CameraColor ?? other.CameraColor);
+        Flag ?? other.Flag, Video?.Fill(other.Video) ?? other.Video, CameraColor ?? other.CameraColor,
+        DurationSeconds ?? other.DurationSeconds, FileBytes ?? other.FileBytes);
+
+    public string? AverageBitrate
+    {
+        get
+        {
+            if (DurationSeconds is not { } seconds || seconds <= 0 || !double.IsFinite(seconds) ||
+                FileBytes is not > 0) return null;
+            var kbps = FileBytes.Value * 0.008 / seconds;
+            if (!double.IsFinite(kbps)) return null;
+            var (amount, unit) = kbps < 1000 ? (kbps, "kb/s") : (kbps / 1000, "Mb/s");
+            return "总平均码率 " + amount.ToString("0.##", CultureInfo.InvariantCulture) + " " + unit;
+        }
+    }
 
     public static CaptureMetadata Parse(JsonElement tags)
     {
@@ -112,10 +126,32 @@ record CaptureMetadata(CaptureDate? Date, CaptureDate? ContainerDate, string? Ca
             Tag("ExifIFD:SubSecTimeOriginal")) ??
             CaptureDate.Parse(Tag("Keys:CreationDate", "UserData:DateTimeOriginal", "ItemList:ContentCreateDate",
                 "QuickTime:DateTimeOriginal", "XMP-exif:DateTimeOriginal"));
-        var container = CaptureDate.Parse(Tag("QuickTime:CreateDate"), source: "容器时间");
+        var isMxf = Tag("File:FileType") == "MXF";
+        var container = CaptureDate.Parse(Tag(isMxf ? "MXF:CreateDate" : "QuickTime:CreateDate"), source: "容器时间");
         if (container?.Clock == new DateTime(1904, 1, 1)) container = null;
         var width = Tag("QuickTime:ImageWidth", "Track1:ImageWidth", "Track2:ImageWidth");
         var height = Tag("QuickTime:ImageHeight", "Track1:ImageHeight", "Track2:ImageHeight");
+        var fps = Tag("QuickTime:VideoFrameRate", "Track1:VideoFrameRate", "Track2:VideoFrameRate");
+        var video = VideoSpec.Parse(tags);
+        if (isMxf)
+        {
+            var track = VideoSpec.MxfPictureTrack(tags);
+            width = height = fps = null;
+            video = null;
+            if (track != null)
+            {
+                width = Tag(track + "ImageWidth");
+                height = Tag(track + "ImageHeight");
+                if (int.TryParse(Tag(track + "DisplayWidth"), out var displayWidth) && displayWidth > 0 &&
+                    int.TryParse(Tag(track + "DisplayHeight"), out var displayHeight) && displayHeight > 0)
+                {
+                    width = displayWidth.ToString(CultureInfo.InvariantCulture);
+                    height = displayHeight.ToString(CultureInfo.InvariantCulture);
+                }
+                fps = Tag(track + "SampleRate");
+                video = VideoSpec.FromMxfPicture(tags, track);
+            }
+        }
         var make = Tag("IFD0:Make", "Keys:Make", "UserData:Make", "XMP-tiff:Make");
         var model = Tag("IFD0:Model", "Keys:Model", "UserData:Model", "XMP-tiff:Model");
         var camera = make == null || model?.StartsWith(make, StringComparison.OrdinalIgnoreCase) == true
@@ -137,8 +173,10 @@ record CaptureMetadata(CaptureDate? Date, CaptureDate? ContainerDate, string? Ca
                 Tag("Nikon:CropHiSpeed")?.StartsWith("11 ", StringComparison.Ordinal) == true),
             width != null && height != null && int.TryParse(width, out var w) && int.TryParse(height, out var h) && w > 0 && h > 0
                 ? $"{w} × {h}" : null,
-            Exposure.Positive(Tag("QuickTime:VideoFrameRate", "Track1:VideoFrameRate", "Track2:VideoFrameRate"), "{0:0.##} fps"),
-            rating, Flag: flag, Video: VideoSpec.Parse(tags));
+            Exposure.Positive(fps, "{0:0.##} fps"),
+            rating, Flag: flag, Video: video,
+            DurationSeconds: Exposure.PositiveNumber(Tag(isMxf ? "MXF:Duration" : "QuickTime:Duration")),
+            FileBytes: long.TryParse(Tag("System:FileSize", "File:FileSize"), NumberStyles.None, CultureInfo.InvariantCulture, out var bytes) && bytes > 0 ? bytes : null);
     }
 }
 
@@ -147,7 +185,8 @@ sealed class CaptureReader : IDisposable
     private const string Tags = "-DateTimeOriginal -OffsetTimeOriginal -SubSecTimeOriginal -CreationDate -ContentCreateDate " +
         "-CreateDate -Make -Model -LensModel -Lens -ExposureTime -FNumber -ISO -FocalLength -ImageWidth -ImageHeight -VideoFrameRate " +
         "-Rating -RatingPercent -XMP-xmpDM:Pick -CompressorID -AVCConfiguration -Unknown_hvcC -ColorPrimaries -TransferCharacteristics " +
-        "-Unknown_av1C -Unknown_vpcC -FocalLengthIn35mmFormat -CropHiSpeed";
+        "-Unknown_av1C -Unknown_vpcC -FocalLengthIn35mmFormat -CropHiSpeed " +
+        "-FileType -Duration -FileSize -DisplayWidth -DisplayHeight -SampleRate -ComponentDepth -HorizontalSubsampling -VerticalSub-sampling";
     private static readonly Encoding Utf8 = new UTF8Encoding(false);
     private readonly string executable;
     private Process? process;

@@ -93,6 +93,7 @@ static class BrowseTests
         var standard = CaptureMetadata.Parse(flags.RootElement);
         Check(standard.Rating == 0 && standard.Flag == Mark.Reject, "independent flag and explicit unrated");
         CheckVideoDepth();
+        CheckMxfMetadata();
         using var labeled = JsonDocument.Parse("""{"Track1:CompressorID":"hvc1","Track1:ColorPrimaries":1,"Track1:TransferCharacteristics":1,"Track2:TransferCharacteristics":18}""");
         Check(VideoSpec.Parse(labeled.RootElement)?.ContainerColor == VideoColor.Tagged709, "709 marker belongs to the video track");
         using var incomplete = JsonDocument.Parse("""{"Track1:CompressorID":"hvc1","Track1:ColorPrimaries":1}""");
@@ -108,9 +109,39 @@ static class BrowseTests
               </Group></AcquisitionRecord>
             </NonRealTimeMeta>
             """);
-        Check(VideoColors.ReadSony(Path.Combine(sony, "C0001M01.XML")) == (true, VideoColor.SLog3) &&
-            Catalog.Scan(sony, false).Automatic["C0001M01.XML"] == "C0001.MP4", "Sony acquisition gamma and M01 pairing");
-        Console.WriteLine("PASS: capture metadata, video bit depth, filters, ordering, local rating, preferences and timed DJI SRT.");
+        var sonyXml = Path.Combine(sony, "C0001M01.XML");
+        File.WriteAllText(Path.Combine(sony, "C0002.MXF"), "test");
+        File.WriteAllText(Path.Combine(sony, "c0003.mxf"), "test");
+        File.Copy(sonyXml, Path.Combine(sony, "C0002M01.XML"));
+        var recorded = Catalog.Scan(sony, false);
+        Check(VideoColors.ReadSony(sonyXml) == (true, VideoColor.SLog3) && recorded.Automatic["C0001M01.XML"] == "C0001.MP4",
+            "Sony acquisition gamma and M01 pairing");
+        Check(recorded.Main["C0002.MXF"] == Kind.Video && recorded.Main["c0003.mxf"] == Kind.Video &&
+            recorded.Automatic["C0002M01.XML"] == "C0002.MXF" && Catalog.MediaFilter.Contains("*.mxf"),
+            "MXF catalog, file picker and Sony sidecar");
+        Console.WriteLine("PASS: capture metadata, MXF, average bitrate, video bit depth, filters, ordering, local rating, preferences and timed DJI SRT.");
+    }
+
+    private static void CheckMxfMetadata()
+    {
+        using var tagged = JsonDocument.Parse("""
+            {"File:FileType":"MXF","System:FileSize":2500000,"MXF:Duration":2,"MXF:CreateDate":"2026:11:20 01:02:03",
+             "Track2:ImageWidth":640,"Track2:ImageHeight":368,"Track2:DisplayWidth":640,"Track2:DisplayHeight":360,
+             "Track2:ComponentDepth":10,"Track2:HorizontalSubsampling":2,"Track2:VerticalSub-sampling":1,
+             "Track2:SampleRate":25,"Track3:SampleRate":48000,"Track3:BitsPerSample":24}
+            """);
+        var header = CaptureMetadata.Parse(tagged.RootElement);
+        var decoded = VideoSpec.FromMxfDecoder("h264", "yuv422p10le", "bt.709", "bt.1886");
+        Check(header is { Resolution: "640 × 360", Fps: "25 fps", ContainerDate.Source: "容器时间" } &&
+            header.Video?.Fill(decoded) == new VideoSpec("H.264", "4:2:2", VideoColor.Tagged709, 10) &&
+            header.AverageBitrate == "总平均码率 10 Mb/s", "MXF descriptor, color, frame dimensions and overall bitrate");
+        var audioOnly = JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["File:FileType"] = "MXF", ["Track3:SampleRate"] = 48000, ["Track3:BitsPerSample"] = 24
+        });
+        Check(CaptureMetadata.Parse(audioOnly) is { Fps: null, Video: null, AverageBitrate: null } &&
+            VideoSpec.FromMxfDecoder("dnxhd", "p016le", "auto", "auto") is { BitDepth: null, ContainerColor: null },
+            "missing fields and audio metadata are not treated as video specifications");
     }
 
     private static void CheckVideoDepth()
