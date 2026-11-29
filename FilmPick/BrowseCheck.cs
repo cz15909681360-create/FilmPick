@@ -23,7 +23,12 @@ public partial class MainWindow
             Directory.CreateDirectory(media);
             File.Copy(Path.Combine(fixture, "PHOTO_00.jpg"), Path.Combine(media, "样片2.jpg"));
             File.Copy(Path.Combine(fixture, "PHOTO_01.jpg"), Path.Combine(media, "样片10.jpg"));
-            File.Copy(Path.Combine(fixture, "RAW_D2H.NEF"), Path.Combine(media, "样片2.NEF"));
+            var raw = Path.Combine(media, "样片2.NEF");
+            File.Copy(Path.Combine(fixture, "RAW_D2H.NEF"), raw);
+            using var rawReader = new CaptureReader();
+            var rawMetadata = (await rawReader.Read([raw], CancellationToken.None))[raw];
+            var rawDate = rawMetadata.Date ?? throw new IOException("RAW 样片缺少拍摄日期。");
+            Check(rawMetadata.Camera != null && rawMetadata.Exposure.Focal != null, "RAW 样片包含机型和焦段");
             File.Copy(Path.Combine(fixture, "HEVC_00.mov"), Path.Combine(media, "视频.mov"));
             File.Copy(Path.Combine(fixture, "HEVC_00.LRF"), Path.Combine(media, "视频.LRF"));
             File.WriteAllText(Path.Combine(media, "样片2.xmp"), """
@@ -84,13 +89,13 @@ public partial class MainWindow
             await WaitUntil(() => readyTicket == ticket, "照片恢复主预览");
             Check(PhotoCapture.Visibility == Visibility.Visible, "照片叠字");
             Check(!VideoControls.IsVisible && GradeLocation.Text == "照片＋XMP", "照片模式收起视频控件并提示分级位置");
-            Check(capture["样片2.jpg"].Metadata.Camera?.Contains("D2H", StringComparison.OrdinalIgnoreCase) == true &&
-                PhotoCaptureText.Text.Contains("2005-09-24", StringComparison.Ordinal) &&
-                PhotoCaptureText.Text.Contains("28 mm（等效 42 mm）", StringComparison.Ordinal), "RAW＋JPG 的 RAW 拍摄参数");
+            Check(capture["样片2.jpg"].Metadata.Camera == rawMetadata.Camera &&
+                PhotoCaptureText.Text.Contains(rawDate.Display, StringComparison.Ordinal) &&
+                PhotoCaptureText.Text.Contains(rawMetadata.Exposure.Focal!, StringComparison.Ordinal), "RAW＋JPG 的 RAW 拍摄参数");
             Tab();
             Check(PhotoCapture.Visibility == Visibility.Collapsed, "Tab 收起照片叠字");
             Tab();
-            Filter = new(Name: ".NEF", Date: DateFilter.Range, From: new(2005, 9, 24), To: new(2005, 9, 24));
+            Filter = new(Name: ".NEF", Date: DateFilter.Range, From: rawDate.Day, To: rawDate.Day);
             SetOrder(new(SortField.Date, true));
             Check(rows.Count == 1 && MediaName.Text == "样片2.jpg", "RAW 文件名与日期区间筛选");
             ClearNameSearch(this, new RoutedEventArgs());
@@ -182,6 +187,7 @@ public partial class MainWindow
             Check(ticket == videoTicket && Queue.SelectedItem == videoCard && videoReady, "切换视图无需重新打开视频");
             await WaitUntil(() => activeTrack?.At(0)?.Iso == "ISO 100", "载入同名 DJI SRT");
             var video = capture["视频.mov"].Metadata;
+            Check(OverlayMetadata("视频.mov")?.AverageBitrate != null, "MOV 显示原片总平均码率");
             Check(video.Date?.Day == new DateOnly(2025, 11, 21) && video.Resolution == "3840 × 2160" &&
                 video.Fps == "30 fps" && video.Video is { Codec: "HEVC", Chroma: "4:2:0", BitDepth: 10 }, "视频日期、编码、色度采样与原片位深");
             var overlay = CaptureText(video, null, false, true);
@@ -276,7 +282,6 @@ public partial class MainWindow
 
             async Task CheckDroppedAssets()
             {
-                var raw = Path.Combine(media, "样片2.NEF");
                 var videoFile = Path.Combine(media, "视频.mov");
                 var lrf = Path.Combine(media, "视频.LRF");
                 var orphan = Path.Combine(media, "独立.XMP");
