@@ -37,7 +37,7 @@ record WorkKey(Key Key, ModifierKeys Modifiers = ModifierKeys.None)
 record WorkBinding(WorkAction Action, string Label, KeyTrigger Trigger, WorkKey[] Defaults, bool VideoOnly = false);
 
 record UiPreferences(double QueueWidth = 230, double LibraryWidth = 294, double BottomExtra = 0, double Speed = 3,
-    Dictionary<WorkAction, WorkKey[]>? Keys = null, bool PhotoThumbnails = false, bool VideoThumbnails = false)
+    Dictionary<WorkAction, WorkKey[]>? Keys = null, bool PhotoThumbnails = false, bool VideoThumbnails = false, bool AutoPlay = true, bool NextOnEnd = false)
 {
     public UiPreferences() : this(230, 294, 0, 3, null) { }
 }
@@ -102,18 +102,37 @@ public partial class MainWindow
         return null;
     }
 
+    private Dictionary<WorkAction, WorkKey[]>? MigrateKeys(Dictionary<WorkAction, WorkKey[]>? saved)
+    {
+        if (saved == null) return null;
+        var mapped = WorkBindings.ToDictionary(b => b.Action, _ => Array.Empty<WorkKey>());
+        var dirty = false;
+        foreach (var binding in WorkBindings.OrderByDescending(b => saved.ContainsKey(b.Action)))
+        {
+            foreach (var key in KeysFor(binding, saved))
+            {
+                var prior = mapped[binding.Action];
+                if (prior.Length == 2 || key?.Valid != true) { dirty = true; continue; }
+                mapped[binding.Action] = [.. prior, key];
+                if (KeyConflict(mapped) != null) { mapped[binding.Action] = prior; dirty = true; }
+            }
+        }
+        if (dirty) Status("已保留有效快捷键，请在设置中检查冲突项。");
+        return mapped;
+    }
+
     private void InitializeWorkspace()
     {
         try
         {
+            browseStore.BackupUi();
             var saved = browseStore.Read<UiPreferences>("ui");
             ui = new(
                 double.IsFinite(saved.QueueWidth) && saved.QueueWidth >= 180 ? saved.QueueWidth : 230,
                 double.IsFinite(saved.LibraryWidth) && saved.LibraryWidth >= 230 ? saved.LibraryWidth : 294,
                 double.IsFinite(saved.BottomExtra) && saved.BottomExtra >= 0 ? saved.BottomExtra : 0,
                 Speeds.Contains(saved.Speed) ? saved.Speed : 3,
-                saved.Keys is { } keys && keys.Values.All(list => list is { Length: <= 2 } && list.All(key => key?.Valid == true)) &&
-                    KeyConflict(keys) == null ? keys : null, saved.PhotoThumbnails, saved.VideoThumbnails);
+                MigrateKeys(saved.Keys), saved.PhotoThumbnails, saved.VideoThumbnails, saved.AutoPlay, saved.NextOnEnd);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
         holdTimer = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(350) };

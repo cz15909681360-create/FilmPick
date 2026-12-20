@@ -90,6 +90,18 @@ public partial class MainWindow
     private async Task LoadPhoto(PhotoFile selected, PhotoFile? pairedRaw, string relative, PreviewBox box,
         (PhotoFile Main, PhotoFile? Raw)[] candidates, CancellationToken cancel)
     {
+        async Task<PhotoFrame?> ReadCurrent(PhotoFile file, PhotoStage stage)
+        {
+            for (var retry = 0; ; retry++)
+            {
+                try { return await photos.Read(file, stage, box, cancel); }
+                catch (IOException ex) when (retry < 2 && ex is not FileNotFoundException)
+                {
+                    await Task.Delay(200 * (retry + 1), cancel);
+                    photos.Retry(file);
+                }
+            }
+        }
         try
         {
             await Task.Delay(14, cancel);
@@ -97,14 +109,14 @@ public partial class MainWindow
             if (!Catalog.IsRaw(selected.Path))
             {
                 PhotoFrame? regular = null;
-                try { regular = await photos.Read(selected, PhotoStage.JpegOrPng, box, cancel); }
+                try { regular = await ReadCurrent(selected, PhotoStage.JpegOrPng); }
                 catch (Exception ex) when (ex is not OperationCanceledException && pairedRaw != null) { }
                 if (regular != null)
                 {
                     await Present(regular, relative + (pairedRaw != null ? " · RAW＋JPG" : ""), cancel);
                     return;
                 }
-                rawFile = pairedRaw!.Value;
+                rawFile = pairedRaw ?? throw new IOException("无法读取照片预览。");
             }
 
             var developed = photos.Find(rawFile, PhotoStage.Developed);
@@ -118,7 +130,7 @@ public partial class MainWindow
             var embedded = cachedEmbedded;
             if (embedded != null && !embedded.Fits(box)) embedded = null;
             string? previewProblem = null;
-            try { embedded = await photos.Read(rawFile, PhotoStage.Embedded, box, cancel) ?? embedded; }
+            try { embedded = await ReadCurrent(rawFile, PhotoStage.Embedded) ?? embedded; }
             catch (Exception ex) when (ex is IOException or NotSupportedException) { previewProblem = ex.Message; }
             if (embedded != null)
             {
@@ -134,7 +146,7 @@ public partial class MainWindow
             MediaInfo.ToolTip = MediaInfo.Text;
             try
             {
-                developed = await photos.Read(rawFile, PhotoStage.Developed, box, cancel);
+                developed = await ReadCurrent(rawFile, PhotoStage.Developed);
                 if (developed == null) throw new IOException("RAW 解码未输出画面。");
                 if (embedded != null && !IsClearer(developed, embedded))
                     throw new IOException("RAW 解码的预览不比内嵌图更清晰。");

@@ -9,8 +9,8 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
 {
     private const double Gap = 6;
     private const double RowGap = 3;
-    private const double MinCardWidth = 160;
-    private const double CaptionHeight = 39;
+    private const double MinCardWidth = 205;
+    private const double CaptionHeight = 8;
     public static readonly DependencyProperty ImageHeightRatioProperty = DependencyProperty.Register(
         nameof(ImageHeightRatio), typeof(double), typeof(ThumbnailGrid),
         new FrameworkPropertyMetadata(2d / 3, FrameworkPropertyMetadataOptions.AffectsMeasure));
@@ -27,6 +27,7 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
     private double extentHeight, offset;
     private int realizedStart = -1, realizedEnd = -1;
 
+    public double RowShift(int from, int to) => (to / columns - from / columns) * rowHeight;
     public int FirstVisible => (int)(offset / rowHeight) * columns;
     public int VisibleEnd => (int)Math.Ceiling((offset + viewport.Height) / rowHeight) * columns;
     public int BufferedEnd => (int)Math.Ceiling((offset + 2 * viewport.Height) / rowHeight) * columns;
@@ -42,7 +43,7 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
         var anchor = FirstVisible;
         var nextColumns = Math.Max(1, (int)((width + Gap) / (MinCardWidth + Gap)));
         var nextWidth = Math.Max(0, (width - Gap * (nextColumns - 1)) / nextColumns);
-        var nextHeight = nextWidth * ImageHeightRatio + CaptionHeight + RowGap;
+        var nextHeight = Math.Max(49, (nextWidth - 10) * .4 * ImageHeightRatio) + CaptionHeight + RowGap;
         if (nextColumns != columns || Math.Abs(nextHeight - rowHeight) > .01)
         {
             offset = anchor / nextColumns * nextHeight;

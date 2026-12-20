@@ -71,6 +71,12 @@ sealed class Store(string root, string? appData = null)
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root.ToUpperInvariant()))));
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
+    public void BackupUi()
+    {
+        var path = Path.Combine(folder, "ui.json");
+        if (File.Exists(path) && !File.Exists(path + ".pre-1.9")) File.Copy(path, path + ".pre-1.9");
+    }
+
     public T Read<T>(string name) where T : new()
     {
         var path = Path.Combine(folder, name + ".json");
@@ -115,6 +121,8 @@ sealed class Catalog
     public static string MediaFilter => string.Join(";", Photos.Concat(Raw).Concat(Videos).Order(Paths.Comparer).Select(ext => "*" + ext));
     public string GroupOf(string path) => Pairs.TryGetValue(path, out var group) ? group : path;
 
+    private readonly HashSet<string> unread = new(Paths.Comparer);
+    private readonly List<string> unreadTrees = [];
     public static Catalog Scan(string root, bool recursive)
     {
         var result = new Catalog();
@@ -148,6 +156,7 @@ sealed class Catalog
                     }
                     catch (Exception ex) when (ex is IOException or Win32Exception or UnauthorizedAccessException)
                     {
+                        result.unread.Add(relative);
                         result.Warnings.Add(relative + "：" + ex.Message);
                     }
                 }
@@ -155,6 +164,7 @@ sealed class Catalog
             catch (Exception ex) when (ex is IOException or Win32Exception or UnauthorizedAccessException)
             {
                 if (Paths.Comparer.Equals(root, directory)) throw;
+                result.unreadTrees.Add(Path.GetRelativePath(root, directory) + Path.DirectorySeparatorChar);
                 result.Warnings.Add(directory + "：" + ex.Message);
             }
         }
@@ -213,7 +223,7 @@ sealed class Catalog
             && Files.TryGetValue(pair.Key, out var file) && file.Stamp == pair.Value.AttachmentStamp
             && Main.ContainsKey(pair.Value.Owner) && Files[pair.Value.Owner].Stamp == pair.Value.OwnerStamp))
             .ToDictionary(pair => pair.Key, pair => pair.Value, Paths.Comparer);
-        bool Outside(string path) => !session.Recursive && !string.IsNullOrEmpty(Path.GetDirectoryName(path));
+        bool Outside(string path) => unread.Contains(path) || unreadTrees.Any(prefix => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) || !session.Recursive && !string.IsNullOrEmpty(Path.GetDirectoryName(path));
     }
 
     public Dictionary<string, string> Owners(Session session)

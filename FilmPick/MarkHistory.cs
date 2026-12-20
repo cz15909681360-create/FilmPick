@@ -5,9 +5,12 @@ namespace FilmPick;
 
 public partial class MainWindow
 {
-    private sealed record MarkEdit(string Relative, Task<Mark?> Previous, Mark Applied);
+    private sealed record MarkEdit(string Relative, Task<Mark?> Previous, Mark Applied, Stamp Original)
+    {
+        public Stamp Identity { get; set; } = Original;
+    }
     private readonly Stack<MarkEdit> markHistory = new();
-    private readonly Dictionary<string, Stamp> markAnchors = new(Paths.Comparer);
+
     private readonly Dictionary<string, Task<Mark?>> markBaselines = new(Paths.Comparer);
     private bool undoingMark;
 
@@ -28,7 +31,7 @@ public partial class MainWindow
                 await new CaptureIndex().Read([asset], batch => metadata = batch.Single().Value.Metadata, CancellationToken.None);
                 return metadata is { Failed: false } ? metadata.Flag ?? displayed : null;
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
             {
                 return null;
             }
@@ -45,11 +48,13 @@ public partial class MainWindow
             while (markHistory.TryPeek(out var entry))
             {
                 var previous = await entry.Previous;
+                if (PendingFor(entry.Relative) != null) await gradeTask;
                 if (busy || current != catalog || !markHistory.TryPeek(out var latest) || !ReferenceEquals(latest, entry)) return;
                 var relative = entry.Relative;
-                if (!catalog.Main.ContainsKey(relative) || !markAnchors.TryGetValue(relative, out var anchor) ||
+                var anchor = entry.Identity;
+                if (!catalog.Main.ContainsKey(relative) ||
                     catalog.Files[relative].Stamp != anchor ||
-                    (catalog.Main[relative] == Kind.Video && NativeFiles.Inspect(Paths.Below(root, relative)) != anchor))
+                    NativeFiles.Inspect(Paths.Below(root, relative)) != anchor)
                 {
                     markHistory.Pop();
                     Status("素材已变化，无法恢复旗标：" + Path.GetFileName(relative));
@@ -70,7 +75,7 @@ public partial class MainWindow
             }
             Status("没有可撤销的旗标操作。");
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
             Status("无法撤销旗标：" + error.Message);
         }

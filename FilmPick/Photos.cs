@@ -23,6 +23,7 @@ sealed class Photos(long byteLimit = PreviewBox.CacheLimit)
 {
     private readonly object gate = new();
     private readonly Dictionary<(PhotoFile, PhotoStage), (PhotoFrame Frame, long Used)> cache = [];
+    public void Retry(PhotoFile? file = null) { lock (gate) { if (file == null) failures.Clear(); else failures.Remove(file.Value); } }
     private readonly Dictionary<PhotoFile, string> failures = [];
     private readonly SemaphoreSlim imageWorkers = new(2);
     private readonly SemaphoreSlim rawWorker = new(1);

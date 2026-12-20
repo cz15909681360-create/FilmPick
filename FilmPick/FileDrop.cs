@@ -100,16 +100,20 @@ public partial class MainWindow
             if (Queue.SelectedItem != row)
             {
                 Queue.SelectedItem = row;
-                ShowCurrent();
+                ShowCurrent(true);
             }
             Queue.ScrollIntoView(row);
         }
         else if (needsScan || view != kind)
+        {
+            playDropped = kind == Kind.Video;
             BuildQueue(kind, target);
+        }
         else
         {
             RefreshBrowseWidgets();
-            RefreshQueue(restore: target);
+            playDropped = kind == Kind.Video;
+            RefreshQueue(resetPreview: true, restore: target);
         }
         var name = Path.GetFileName(target);
         Status(cleared.Count == 0 ? $"已定位 {name}" : $"已定位 {name} · 已清除{string.Join("、", cleared)}条件");

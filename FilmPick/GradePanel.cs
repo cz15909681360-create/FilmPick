@@ -160,7 +160,13 @@ public partial class MainWindow
 
     private void RebindSessionStamp(string relative, Stamp before, Stamp current)
     {
-        if (markAnchors.GetValueOrDefault(relative) == before) markAnchors[relative] = current;
+        foreach (var entry in markHistory)
+            if (Paths.Comparer.Equals(entry.Relative, relative) && entry.Identity == before) entry.Identity = current;
+        RebindSaved(session, relative, before, current);
+    }
+
+    private static void RebindSaved(Session session, string relative, Stamp before, Stamp current)
+    {
         if (session.Marks.TryGetValue(relative, out var mark) && mark.Stamp == before)
             session.Marks[relative] = mark with { Stamp = current };
         if (session.Ratings.TryGetValue(relative, out var rating) && rating.Matches(before))

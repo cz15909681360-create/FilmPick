@@ -63,7 +63,7 @@ sealed partial class VideoPlayer : IDisposable
     private readonly Task loop;
     private readonly ConcurrentQueue<Action<IntPtr>> commands = new();
     private readonly Action<VideoFrame> report;
-    private readonly Action<long, double, bool, bool> progress;
+    private readonly Action<long, double, bool, bool, bool> progress;
     private readonly Action<VideoLut, string?> reportLut;
     private IntPtr engine;
     private readonly object wakeGate = new();
@@ -79,9 +79,9 @@ sealed partial class VideoPlayer : IDisposable
     // The playback worker owns this while a precise backward frame seek is settling.
     private long backstepStarted;
     private sealed record ShuttleRequest(long Ticket, double Rate);
-    private sealed record Request(long Ticket, string Path, double Position, VideoDecodeMode Decode, bool Resume);
+    private sealed record Request(long Ticket, string Path, double Position, VideoDecodeMode Decode, bool Resume, long PlayAfter);
 
-    public VideoPlayer(IntPtr hwnd, Action<VideoFrame> report, Action<long, double, bool, bool> progress,
+    public VideoPlayer(IntPtr hwnd, Action<VideoFrame> report, Action<long, double, bool, bool, bool> progress,
         Action<VideoLut, string?> reportLut)
     {
         this.report = report;
@@ -90,11 +90,11 @@ sealed partial class VideoPlayer : IDisposable
         loop = Task.Run(() => Run(hwnd));
     }
 
-    public void Load(long ticket, string file, double position, VideoDecodeMode decode, bool resume)
+    public void Load(long ticket, string file, double position, VideoDecodeMode decode, bool resume, long playAfter = 0)
     {
         if (Volatile.Read(ref initializationError) is { } error) { report(new(ticket, "", 0, error)); return; }
         Volatile.Write(ref transportTicket, -1);
-        Interlocked.Exchange(ref latest, new(ticket, file, position, decode, resume));
+        Interlocked.Exchange(ref latest, new(ticket, file, position, decode, resume, playAfter));
         Wake();
     }
 
@@ -184,6 +184,8 @@ sealed partial class VideoPlayer : IDisposable
         long playlist = -1;
         long started = -1;
         var shown = false;
+        bool armed = false;
+        Request? deferred = null;
         var tick = Stopwatch.StartNew();
         var changed = Stopwatch.StartNew();
         VideoLut? applied = null;
@@ -244,13 +246,14 @@ sealed partial class VideoPlayer : IDisposable
             lock (wakeGate) engine = handle;
             while (!disposed)
             {
-                while (commands.TryDequeue(out var command)) command(handle);
+                while (commands.TryDequeue(out var command)) { deferred = null; command(handle); }
                 if (Interlocked.Exchange(ref clearPlayback, 0) != 0)
                 {
                     FinishBackstep();
                     RestoreShuttle(false);
                     active = null;
-                    shown = false;
+                    deferred = null;
+                    shown = armed = false;
                     seeking = false;
                     ClearCapture(handle, ref displayed);
                 }
@@ -270,7 +273,8 @@ sealed partial class VideoPlayer : IDisposable
                     RestoreShuttle(false);
                     active = request;
                     started = playlist = -1;
-                    shown = false;
+                    deferred = null;
+                    shown = armed = false;
                     seeking = false;
                     var decoderOption = request.Decode switch
                     {
@@ -314,6 +318,7 @@ sealed partial class VideoPlayer : IDisposable
                         }
                         break;
                     case 20 when started == playlist && playlist >= 0:
+                        armed = false;
                         seeking = true;
                         break;
                     case 21 when started == playlist && playlist >= 0:
@@ -328,7 +333,7 @@ sealed partial class VideoPlayer : IDisposable
                             Volatile.Write(ref transportTicket, active.Ticket);
                             report(new(active.Ticket, decoder, Double(handle, "duration"), null,
                                 Catalog.IsMxf(active.Path) ? ReadMxfFrame(handle, codec) : null));
-                            if (active.Resume && Volatile.Read(ref latest) == null) Command(handle, "set", "pause", "no");
+                            deferred = active.Resume ? active : null;
                         }
                         shown = true;
                         firstFrame.Restart();
@@ -336,6 +341,15 @@ sealed partial class VideoPlayer : IDisposable
                 }
                 if (backstepStarted != 0 && Stopwatch.GetElapsedTime(backstepStarted).TotalSeconds > 2) FinishBackstep();
                 if (active == null) { RestoreShuttle(false); ClearCapture(handle, ref displayed); continue; }
+                if (deferred != null && deferred.Ticket == active.Ticket && Environment.TickCount64 >= deferred.PlayAfter)
+                {
+                    deferred = null;
+                    if (Volatile.Read(ref latest) == null && Volatile.Read(ref shuttleRequest) == null)
+                    {
+                        Command(handle, "set", "pause", "no");
+                        armed = true;
+                    }
+                }
                 var wantedShuttle = Volatile.Read(ref shuttleRequest);
                 if (wantedShuttle?.Ticket != active.Ticket || !shown) wantedShuttle = null;
                 if (shuttle != wantedShuttle)
@@ -371,7 +385,11 @@ sealed partial class VideoPlayer : IDisposable
                 if (shown && tick.ElapsedMilliseconds > 150)
                 {
                     tick.Restart();
-                    progress(active.Ticket, Double(handle, "time-pos"), Number(handle, "pause", 3) != 0, Number(handle, "mute", 3) != 0);
+                    var paused = Number(handle, "pause", 3) != 0;
+                    var eof = Number(handle, "eof-reached", 3) == 1;
+                    var ended = armed && eof && !seeking && shuttle == null;
+                    armed = !paused && !eof && !seeking && shuttle == null;
+                    progress(active.Ticket, Double(handle, "time-pos"), paused, Number(handle, "mute", 3) != 0, ended);
                 }
                 var capture = Volatile.Read(ref desiredCapture);
                 if (capture?.Ticket != active.Ticket || capture?.Text == null || !shown)

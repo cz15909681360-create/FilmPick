@@ -197,9 +197,16 @@ public partial class MainWindow
     private async void EditLut(object sender, RoutedEventArgs args)
     {
         if (LutCards.SelectedItem is not LutEntry entry) return;
-        var editor = new LutEditDialog(entry, library.Index.Tags) { Owner = this };
-        if (editor.ShowDialog() == true)
-            await LibraryOperation(() => library.Edit(entry.Hash, editor.Label, editor.Tags), "编辑 LUT");
+        while (true)
+        {
+            var editor = new LutEditDialog(entry, library.Index.Tags) { Owner = this };
+            if (editor.ShowDialog() != true) return;
+            var name = editor.Label.Trim();
+            var tags = editor.Tags;
+            entry = entry with { Name = name, Tags = tags };
+            if (name.Length == 0) { Notify("请输入 LUT 名称。", "编辑 LUT"); continue; }
+            if (await LibraryOperation(() => library.Edit(entry.Hash, name, tags), "编辑 LUT")) return;
+        }
     }
 
     private async void FavoriteLut(object sender, RoutedEventArgs args)

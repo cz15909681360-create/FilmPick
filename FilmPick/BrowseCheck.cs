@@ -225,7 +225,7 @@ public partial class MainWindow
                 var start = position;
                 RetrySoftwareClick(this, new RoutedEventArgs());
                 await WaitUntil(() => videoReady && lastDecoder == "no", "手动软解重试");
-                Check(usingProxy && Math.Abs((await player!.ReadPlayback()).Position - start) < .07, "软解重试保留代理和时间轴");
+                Check(usingProxy && Math.Abs((await player!.ReadPlayback()).Position - (start < 1 ? 0 : start)) < .07, "软解重试保留代理，首秒内从头播放");
             }
             using (var exif = new CaptureReader())
             {

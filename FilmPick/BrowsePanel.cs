@@ -237,12 +237,20 @@ public partial class MainWindow
         building = true;
         rows = listed.Select((item, index) => new Row(item.Relative, index + 1, item.Mark) { Rating = item.Rating }).ToList();
         visibleRows = rows.ToDictionary(row => row.Relative, Paths.Comparer);
+        var viewport = FindQueueVisual<ScrollViewer>(Queue);
+        var offset = viewport?.VerticalOffset ?? 0;
+        var before = Queue.SelectedIndex;
         Queue.ItemsSource = rows;
         var at = selectedPath == null ? 0 : rows.FindIndex(row => Paths.Comparer.Equals(row.Relative, selectedPath));
         Queue.SelectedIndex = rows.Count == 0 ? -1 : Math.Max(0, at);
-        if (Queue.SelectedItem is Row row) Queue.ScrollIntoView(row);
+        if (!resetPreview && restore == null && before >= 0 && Queue.SelectedIndex >= 0)
+        {
+            var shift = FindQueueVisual<ThumbnailGrid>(Queue)?.RowShift(before, Queue.SelectedIndex) ?? Queue.SelectedIndex - before;
+            viewport?.ScrollToVerticalOffset(offset + (advance ? shift : 0));
+        }
+        if ((advance || resetPreview || restore != null || !Paths.Comparer.Equals(old, selectedPath)) && Queue.SelectedItem is Row row) Queue.ScrollIntoView(row);
         building = false;
-        if (resetPreview || !Paths.Comparer.Equals(old, (Queue.SelectedItem as Row)?.Relative)) ShowCurrent();
+        if (resetPreview || !Paths.Comparer.Equals(old, (Queue.SelectedItem as Row)?.Relative)) ShowCurrent(advance);
         else
         {
             if (view == Kind.Photo) lastPhotoIndex = Queue.SelectedIndex;

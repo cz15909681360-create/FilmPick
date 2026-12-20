@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     private VideoHost? host;
     private VideoPlayer? player;
     private string? proxy;
+    private bool playDropped;
     private bool usingProxy, videoReady;
     private bool videoPaused = true;
     private VideoLoad? videoLoad;
@@ -110,6 +111,13 @@ public partial class MainWindow : Window
             catch (Exception ex) { error = ex.Message; }
             return (Catalog.Scan(nextRoot, nextSession.Recursive), pending, error);
         });
+        if (gradeError == null && nextGrades != null)
+            foreach (var pending in nextGrades.Entries.Values)
+                if (pending.Transaction is { } transaction)
+                    foreach (var output in transaction.Staged)
+                        if (output.Target.Before is { } before && nextCatalog.Files.TryGetValue(output.Target.Relative, out var found) &&
+                            SamePublishedIdentity(output.File, found.Stamp))
+                            RebindSaved(nextSession, output.Target.Relative, before, found.Stamp);
         nextCatalog.Reconcile(nextSession);
         var target = droppedFiles == null ? null : ResolveDroppedAsset(nextRoot, nextCatalog, nextSession, droppedFiles);
         if (droppedFiles != null && target == null) { ReportUnresolvedDrop(); return; }
@@ -127,7 +135,6 @@ public partial class MainWindow : Window
         RefreshThumbnailLook();
         markHistory.Clear();
         markBaselines.Clear();
-        markAnchors.Clear();
         store = nextStore;
         archive = new Archive(root, store);
         session = nextSession;
@@ -143,6 +150,7 @@ public partial class MainWindow : Window
         FolderLabel.ToolTip = root;
         ResetBrowseFilters();
         StartCaptureIndex();
+        playDropped = target != null && catalog.Main[target] == Kind.Video;
         BuildQueue(target != null ? catalog.Main[target] : session.View ??
             (catalog.Ordered.Any(item => catalog.Main[item] == Kind.Photo) ? Kind.Photo : Kind.Video), target);
         StartGradeWrites();
@@ -195,11 +203,11 @@ public partial class MainWindow : Window
     private void SelectRow(object sender, SelectionChangedEventArgs args)
     {
         if (building || busy) return;
-        ShowCurrent();
+        ShowCurrent(true);
         UpdateControls();
     }
 
-    private void ShowCurrent()
+    private void ShowCurrent(bool navigate = false)
     {
         originalFrame = null;
         CancelTransportInput();
@@ -267,11 +275,12 @@ public partial class MainWindow : Window
         {
             var proxies = attached[row.Relative].Where(file => Path.GetExtension(file).Equals(".lrf", StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
             proxy = proxies.Length == 1 ? proxies[0] : null;
-            LoadVideo(row.Relative, 0);
+            StartSelection(row.Relative, navigate || playDropped);
+            playDropped = false;
         }
     }
 
-    private async void LoadVideo(string relative, double start, VideoDecodeMode? requested = null, bool resume = false)
+    private async void LoadVideo(string relative, double start, VideoDecodeMode? requested = null, bool resume = false, long playAfter = 0)
     {
         if (root == null) return;
         CancelTransportInput();
@@ -310,11 +319,11 @@ public partial class MainWindow : Window
         {
             player = new VideoPlayer(host.VideoWindow,
                 frame => Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() => OnVideoFrame(frame))),
-                (id, at, paused, muted) => Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => Progress(id, at, paused, muted))),
+                (id, at, paused, muted, ended) => Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => Progress(id, at, paused, muted, ended))),
                 (request, error) => Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() => OnVideoLut(request, error))));
             if (lutOn) player.SetLut(lutRevision, lutCopy);
         }
-        player.Load(expected, Paths.Below(root, relative), start, decode, resume);
+        player.Load(expected, Paths.Below(root, relative), start, decode, resume, playAfter);
         player.SetSpeed(NormalSpeed);
         UpdateControls();
         await Task.Delay(TimeSpan.FromSeconds(12));
@@ -324,6 +333,7 @@ public partial class MainWindow : Window
 
     private async Task<VideoDecodeMode> DecodeOriginal(string relative)
     {
+        var sourceRoot = root!;
         var indexed = capture.GetValueOrDefault(relative);
         var color = indexed?.Metadata.CameraColor;
         if (indexed == null)
@@ -342,7 +352,7 @@ public partial class MainWindow : Window
                 catch (OperationCanceledException) { }
             }
         }
-        return color is VideoColor.DLog or VideoColor.DLogM ? VideoDecodeMode.Compatible : VideoDecodeMode.Default;
+        return color is VideoColor.DLog or VideoColor.DLogM || indexed?.Metadata.Video is { Codec: "HEVC", BitDepth: >= 10 } || await Task.Run(() => Main10(Paths.Below(sourceRoot, relative))) ? VideoDecodeMode.Compatible : VideoDecodeMode.Default;
     }
 
     private void OnVideoFrame(VideoFrame result)
@@ -362,7 +372,7 @@ public partial class MainWindow : Window
                 usingProxy = false;
                 proxy = null;
                 Status("代理无法播放，已切回原片：" + result.Error);
-                LoadVideo(row.Relative, position);
+                LoadVideo(row.Relative, position, resume: !videoPaused);
                 return;
             }
             frameError = result.Error;
@@ -397,9 +407,10 @@ public partial class MainWindow : Window
         UpdateControls();
     }
 
-    private void Progress(long id, double at, bool paused, bool muted)
+    private void Progress(long id, double at, bool paused, bool muted, bool ended)
     {
         if (id != ticket || !videoReady || view != Kind.Video || busy) return;
+        if (ended && ui.NextOnEnd && IsActive && Queue.SelectedIndex + 1 < rows.Count) { MoveCursor(1); return; }
         position = at;
         videoPaused = paused;
         UpdateCaptureOverlay();
@@ -450,7 +461,7 @@ public partial class MainWindow : Window
             catch (TimeoutException) { }
         }
         if (expected != ticket || busy) return;
-        LoadVideo(relative, snapshot.Position, VideoDecodeMode.Software, !snapshot.Paused);
+        LoadVideo(relative, snapshot.Position < 1 ? 0 : snapshot.Position, VideoDecodeMode.Software, !snapshot.Paused);
     }
 
     private bool CanRetrySoftware => !busy && view == Kind.Video && videoLoad is { Decode: not VideoDecodeMode.Software } &&
@@ -460,7 +471,7 @@ public partial class MainWindow : Window
         if (busy || view != Kind.Video || proxy == null || Queue.SelectedItem is not Row row) return;
         usingProxy = !usingProxy;
         frameError = null;
-        LoadVideo(usingProxy ? proxy : row.Relative, position);
+        LoadVideo(usingProxy ? proxy : row.Relative, position, resume: !videoPaused);
     }
 
     private void ToggleLutButton(object sender, RoutedEventArgs args) => ToggleLut();
@@ -532,12 +543,65 @@ public partial class MainWindow : Window
         LutToggle.ToolTip = lutFailure == null ? KeyHint($"{state} · {name ?? "未选择"}", WorkAction.Lut) : $"{name}\n{lutFailure}";
     }
 
+    private void ReloadPreview(object sender, RoutedEventArgs args)
+    {
+        if (busy || Queue.SelectedItem == null) return;
+        photos.Retry();
+        thumbnailBases.Clear();
+        thumbnailLooks.Clear();
+        finishedThumbnails.Clear();
+        ScheduleThumbnails();
+        ShowCurrent();
+    }
+
+    // 索引未完成时，跳过视频数据区，检查 HEVC 配置中的亮度位深。
+    private static bool Main10(string path)
+    {
+        if (Path.GetExtension(path).ToLowerInvariant() is not (".mov" or ".mp4")) return false;
+        try
+        {
+            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            Span<byte> header = stackalloc byte[8];
+            for (int n = 0; n < 64 && stream.Position <= stream.Length - 8; n++)
+            {
+                long start = stream.Position;
+                stream.ReadExactly(header);
+                long size = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(header);
+                bool movie = header[4..].SequenceEqual("moov"u8);
+                if (size == 1)
+                {
+                    stream.ReadExactly(header);
+                    size = System.Buffers.Binary.BinaryPrimitives.ReadInt64BigEndian(header);
+                }
+                if (size < stream.Position - start || size > stream.Length - start) break;
+                if (movie)
+                {
+                    var bytes = new byte[(int)Math.Min(start + size - stream.Position, 262144)];
+                    stream.ReadExactly(bytes);
+                    var i = bytes.AsSpan().IndexOf("hvcC"u8);
+                    return i >= 4 && i + 21 < bytes.Length && bytes[i+4] == 1 && (bytes[i+21] & 7) >= 2;
+                }
+                stream.Position = start + size;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return false;
+    }
+
     private void Previous(object sender, RoutedEventArgs args) => MoveCursor(-1);
     private void Next(object sender, RoutedEventArgs args) => MoveCursor(1);
     private void MoveCursor(int delta)
     {
         if (busy || rows.Count == 0) return;
-        Queue.SelectedIndex = Math.Clamp(Queue.SelectedIndex + delta, 0, rows.Count - 1);
+        var before = Queue.SelectedIndex;
+        var scroll = FindQueueVisual<ScrollViewer>(Queue);
+        var offset = scroll?.VerticalOffset ?? 0;
+        Queue.SelectedIndex = Math.Clamp(before + delta, 0, rows.Count - 1);
+        if (scroll != null && before >= 0 && Queue.SelectedIndex != before)
+        {
+            var grid = FindQueueVisual<ThumbnailGrid>(Queue);
+            scroll.ScrollToVerticalOffset(offset + (grid?.RowShift(before, Queue.SelectedIndex) ?? delta));
+        }
         if (Queue.SelectedItem is Row row) Queue.ScrollIntoView(row);
     }
 
@@ -567,8 +631,7 @@ public partial class MainWindow : Window
         }
         if (!baseline.IsCompletedSuccessfully || baseline.Result != mark)
         {
-            markHistory.Push(new(row.Relative, baseline, mark));
-            markAnchors[row.Relative] = catalog.Files[row.Relative].Stamp;
+            markHistory.Push(new(row.Relative, baseline, mark, catalog.Files[row.Relative].Stamp));
         }
         var advance = mark != Mark.None && session.AutoAdvance;
         if (Order.Field == SortField.Mark || Filter.Marks != 0) RefreshQueue(advance: advance);
@@ -620,7 +683,7 @@ public partial class MainWindow : Window
     {
         if (busy || Queue.SelectedItem is not Row row) return;
         EditLinks(row.Relative);
-        ShowCurrent();
+        ShowCurrent(true);
         UpdateControls();
     }
 
@@ -648,6 +711,9 @@ public partial class MainWindow : Window
             Notify("请先勾选「包含子文件夹」，以便核对跨目录的附属文件。", "尚未归档");
             return;
         }
+        if (!gradeAvailable && catalog.Main.ContainsValue(Kind.Photo) &&
+            MessageBox.Show(this, "分级记录不可读，照片可能保留旧星级和旗标。按文件现有分级继续？", "核对分级",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var plan = archive.Plan(catalog, session, GetMark);
         var skipped = plan.Where(group => gradeOutbox.Entries.ContainsKey(group.Main)).Select(group =>
             group.Main + " · " + gradeFailures.GetValueOrDefault(group.Main, "分级尚未写入")).ToArray();
@@ -660,9 +726,24 @@ public partial class MainWindow : Window
         }
         var unassigned = catalog.Files.Keys.Where(file => !owners.ContainsKey(file) && catalog.IsKnownAttachment(file)).Order().ToArray();
         var hidden = groups.Count(group => !visibleRows.ContainsKey(group.Main));
+        SetBusy(true, "正在估算归档空间…");
+        long needed, free;
+        try
+        {
+            needed = await Task.Run(() => groups.Sum(g => g.Members.Where(x =>
+                !File.Exists(archive.Destination(g.Mark, x.Relative))).Sum(x => x.SourceStamp.Length)));
+            free = new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace;
+        }
+        catch (Exception error) { Fail("空间检查失败", error); return; }
+        finally { SetBusy(false); }
+        var estimate = $"{groups.Length} 组　附属文件 {groups.Sum(g => g.Members.Length - 1)} 个　预计新增 {SizeText(needed)}　可用 {SizeText(free)}　" +
+            (needed > free ? $"预计不足 {SizeText(needed-free)}" : $"预计剩余 {SizeText(free-needed)}");
+        if (needed > free && MessageBox.Show(this, estimate + "，仍要继续？", "磁盘空间不足", MessageBoxButton.YesNo,
+            MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var dialog = new ReviewDialog(root, groups, unassigned, hidden, skipped) { Owner = this };
+        dialog.Title = "预览归档　·　" + estimate;
         if (dialog.ShowDialog() != true) return;
-        await ExecuteArchive(() => archive.Run(groups), "复制归档");
+        await TransferGroups(groups);
     }
 
     private async void RecoverArchive(object sender, RoutedEventArgs args)

@@ -220,6 +220,12 @@ public partial class MainWindow
                 else
                 {
                     var original = await ReadThumbnail(key, token);
+                    for (int retry = 0; original == null && retry < 2 && thumbnailTargets.ContainsKey(key); retry++)
+                    {
+                        await Task.Delay(150 * (retry + 1), token);
+                        if (!thumbnailTargets.ContainsKey(key)) break;
+                        original = await ReadThumbnail(key, token);
+                    }
                     if (token.IsCancellationRequested) continue;
                     thumbnailBases.Set(key, original);
                     if (thumbnailTargets.TryGetValue(key, out var row))

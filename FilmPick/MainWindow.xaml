@@ -9,9 +9,9 @@
     AllowDrop="True" PreviewDragEnter="PreviewFileDrag" PreviewDragOver="PreviewFileDrag" PreviewDrop="DropFiles">
     <Grid x:Name="Layout">
         <Grid.RowDefinitions>
-            <RowDefinition Height="62"/>
+            <RowDefinition Height="52"/>
             <RowDefinition Height="*"/>
-            <RowDefinition Height="34"/>
+            <RowDefinition Height="28"/>
         </Grid.RowDefinitions>
         <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource Edge}" BorderThickness="0,0,0,1">
             <Grid Margin="20,0">
@@ -37,7 +37,7 @@
                 </StackPanel>
             </Grid>
         </Border>
-        <Grid x:Name="Workspace" Grid.Row="1" Margin="14,13,14,10" SizeChanged="WorkspaceResized">
+        <Grid x:Name="Workspace" Grid.Row="1" Margin="8,7,8,6" SizeChanged="WorkspaceResized">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="QueueColumn" Width="230"/>
                 <ColumnDefinition Width="12"/>
@@ -55,7 +55,7 @@
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <StackPanel>
-                        <TextBlock Text="01  /  素材队列" Foreground="{StaticResource Accent}" FontSize="11" FontWeight="SemiBold"/>
+                        <TextBlock Text="素材队列" Foreground="{StaticResource Accent}" FontSize="11" FontWeight="SemiBold"/>
                         <TextBlock x:Name="FolderLabel" Text="未打开文件夹" FontSize="15" FontWeight="SemiBold"
                                    TextTrimming="CharacterEllipsis" Margin="0,3,0,6"/>
                         <CheckBox x:Name="RecursiveBox" Content="包含子文件夹" Click="ChangeRecursion" IsEnabled="False"/>
@@ -149,10 +149,7 @@
                             </Style>
                             <DataTemplate x:Key="ThumbnailCard">
                                 <Grid ToolTip="{Binding Relative}" AutomationProperties.Name="{Binding Name}">
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="*"/>
-                                        <RowDefinition Height="32"/>
-                                    </Grid.RowDefinitions>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="40*"/><ColumnDefinition Width="60*"/></Grid.ColumnDefinitions>
                                     <Border Background="{StaticResource Panel}" CornerRadius="3" ClipToBounds="True">
                                         <Grid>
                                             <TextBlock Text="暂无预览" Foreground="{StaticResource Quiet}" FontSize="11"
@@ -171,14 +168,14 @@
                                             <Image Source="{Binding Thumbnail}" Stretch="Uniform" RenderOptions.BitmapScalingMode="Fant"/>
                                         </Grid>
                                     </Border>
-                                    <DockPanel Grid.Row="1" Margin="0,2,0,0">
-                                        <StackPanel DockPanel.Dock="Right">
-                                            <TextBlock Text="{Binding Stars}" Foreground="{StaticResource Accent}" FontSize="11" TextAlignment="Right" Margin="3,0,0,0"/>
-                                            <TextBlock Text="{Binding Badge}" Foreground="{Binding BadgeColor}" FontSize="11" TextAlignment="Right" Margin="3,0,0,0"/>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,0,2,0">
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" FontSize="12" FontWeight="SemiBold"/>
+                                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                            <TextBlock Text="{Binding Number}" Foreground="{StaticResource Quiet}" FontSize="11"/>
+                                            <TextBlock Text="{Binding Stars}" Foreground="#F6CD89" Margin="6,0" FontSize="11"/>
+                                            <TextBlock Text="{Binding Badge}" Foreground="{Binding BadgeColor}" FontSize="11"/>
                                         </StackPanel>
-                                        <TextBlock Text="{Binding Name}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
-                                                   FontSize="12" LineHeight="15" LineStackingStrategy="BlockLineHeight"/>
-                                    </DockPanel>
+                                    </StackPanel>
                                 </Grid>
                             </DataTemplate>
                         </ListBox.Resources>
@@ -208,12 +205,13 @@
                         <RowDefinition Height="5"/>
                         <RowDefinition x:Name="BottomRow" Height="52"/>
                     </Grid.RowDefinitions>
-                    <Grid x:Name="PreviewHeader" Margin="12,0" MinHeight="55">
+                    <Grid x:Name="PreviewHeader" Margin="12,0" MinHeight="48">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                         <StackPanel x:Name="PreviewIdentity" MinHeight="43" VerticalAlignment="Center" Margin="0,0,6,0">
                             <TextBlock x:Name="MediaName" Text="预览" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                             <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="重载" Click="ReloadPreview" Padding="5,1" ToolTip="重新加载当前预览与缩略图"/>
                                 <Button x:Name="RetrySoftwareButton" DockPanel.Dock="Right" Content="软解重试" Visibility="Collapsed"
                                         Click="RetrySoftwareClick" Padding="5,0" Margin="6,0,0,0" FontSize="11"
                                         ToolTip="从当前播放位置使用软件解码重新打开视频"/>
@@ -267,14 +265,15 @@
                     <Grid x:Name="VideoControls" Height="38" Margin="12,0" Visibility="Collapsed">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <Button x:Name="PlayButton" Click="PlayButtonClick" Content="播放" Padding="9,2" VerticalAlignment="Center" Margin="0,0,9,0" IsEnabled="False"/>
-                        <Slider x:Name="Timeline" Grid.Column="1" VerticalAlignment="Center" IsEnabled="False" Maximum="1"
-                                IsMoveToPointEnabled="True" ValueChanged="SeekTime" AutomationProperties.Name="视频进度"/>
+                        <Slider x:Name="Timeline" Style="{StaticResource Scrubber}" Grid.Column="1" VerticalAlignment="Center" IsEnabled="False" Maximum="1"
+                                Foreground="{StaticResource Accent}" IsMoveToPointEnabled="True" ValueChanged="SeekTime" AutomationProperties.Name="视频进度"/>
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock x:Name="TimeText" Text="0:00 / 0:00" Foreground="{StaticResource Quiet}" Margin="10,0"/>
                             <Button x:Name="SoundButton" Content="静音" Click="Sound" Padding="8,2" Margin="0,0,6,0" IsEnabled="False"/>
                             <Button x:Name="SpeedButton" Content="1×" Click="ToggleSpeedClick" Padding="7,2" Margin="0,0,3,0"/>
                             <Button x:Name="SpeedMenuButton" Content="⌄" Click="OpenSpeedMenu" Padding="6,2" Margin="0,0,6,0"
                                     AutomationProperties.Name="选择倍速档"/>
+                            <Button Content="播放选项 ▾" Click="PlaybackOptions" Padding="7,2" Margin="0,0,6,0"/>
                             <Button x:Name="ProxyButton" Content="切代理 · V" Click="ProxyClick" Padding="8,2" IsEnabled="False"/>
                         </StackPanel>
                     </Grid>
