@@ -22,6 +22,11 @@ sealed record ArchiveResult(int Completed, int Unchanged, int Conflicts, List<st
 
 sealed class Archive(string root, Store store)
 {
+    internal bool UseSystemCopy { get; set; }
+    internal Action<string, string, long, long>? Report { get; set; }
+    internal Func<bool>? StopRequested { get; set; }
+    internal List<CopyGroup> Failed { get; } = [];
+    internal int Processed { get; private set; }
     internal Action<string>? Checkpoint { get; set; }
     internal string Destination(Mark mark, string name) => Paths.Below(Paths.TargetRoot(root, mark), name);
 
@@ -55,6 +60,8 @@ sealed class Archive(string root, Store store)
 
     public ArchiveResult Run(CopyGroup[] groups)
     {
+        Failed.Clear();
+        Processed = 0;
         var legacy = LegacyWarning();
         if (legacy.Length != 0) return new(0, 0, 0, ["旧版移动尚未核对，已停用此目录的复制归档。", .. legacy], false);
         if (ReadJournal().Pending != null) return new(0, 0, 0, ["请先处理未完成的复制记录。"], true);
@@ -62,6 +69,9 @@ sealed class Archive(string root, Store store)
         int completed = 0, unchanged = 0, conflicts = 0;
         foreach (var group in groups)
         {
+            if (StopRequested?.Invoke() == true) break;
+            Processed++;
+            Report?.Invoke(group.Main, "检查", 0, 0);
             try
             {
                 if (Copy(group)) completed++;
@@ -69,11 +79,13 @@ sealed class Archive(string root, Store store)
             }
             catch (Exception ex)
             {
-                if (ex is TargetConflict) conflicts++;
+                if (ex is TargetConflict) conflicts++; else Failed.Add(group);
                 issues.Add(group.Main + "：" + ex.Message);
                 var recovered = Recover();
                 if (recovered.RecoveryNeeded)
                     return new(completed, unchanged, conflicts, [.. issues, .. recovered.Issues], true);
+                if (ex is IOException { HResult: unchecked((int)0x80070070) } ||
+                    ex.InnerException is System.ComponentModel.Win32Exception { NativeErrorCode: 112 or 39 }) break;
             }
         }
         return new(completed, unchanged, conflicts, issues, false);
@@ -102,8 +114,9 @@ sealed class Archive(string root, Store store)
                 {
                     var targetHandle = NativeFiles.OpenRead(target);
                     held.Add(targetHandle);
-                    if (NativeFiles.Identify(targetHandle).Length != member.SourceStamp.Length ||
-                        Digest(sourceHandle) != Digest(targetHandle) || !NamedStreamsEqual(source, target))
+                    var existing = NativeFiles.Identify(targetHandle);
+                    if (SameIdentity(existing, member.SourceStamp) || existing.Length != member.SourceStamp.Length ||
+                        Digest(sourceHandle, progress: n => Report?.Invoke(member.Relative, "比较原片", n, member.SourceStamp.Length)) != Digest(targetHandle, progress: n => Report?.Invoke(member.Relative, "比较副本", n, member.SourceStamp.Length)) || !NamedStreamsEqual(source, target))
                         throw new TargetConflict(target);
                 }
                 else { missing.Add(member); input.Add(sourceHandle); }
@@ -121,14 +134,31 @@ sealed class Archive(string root, Store store)
                 var member = missing[slot];
                 var temporary = Temporary(transfer, slot);
                 var source = Paths.Below(root, member.Relative);
-                var sourceHash = Digest(input[slot]);
-                NativeFiles.CopyNew(source, temporary);
+                void Progress(long n) => Report?.Invoke(member.Relative, "复制", n, member.SourceStamp.Length);
+                Progress(0);
+                string sourceHash;
+                var attributes = File.GetAttributes(source);
+                if (!UseSystemCopy && attributes is FileAttributes.Normal or FileAttributes.Archive && NativeFiles.NamedStreams(source).Count == 0)
+                {
+                    using var output = File.OpenHandle(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                        FileOptions.SequentialScan, member.SourceStamp.Length);
+                    sourceHash = Digest(input[slot], output, Progress);
+                    File.SetCreationTimeUtc(output, DateTime.FromFileTimeUtc(member.SourceStamp.Creation));
+                    File.SetLastWriteTimeUtc(output, DateTime.FromFileTimeUtc(member.SourceStamp.Modified));
+                }
+                else
+                {
+                    sourceHash = Digest(input[slot], progress: n => Report?.Invoke(member.Relative, "读取原片", n, member.SourceStamp.Length));
+                    Progress(0);
+                    NativeFiles.CopyNew(source, temporary);
+                    Progress(member.SourceStamp.Length);
+                }
                 Checkpoint?.Invoke("stage");
                 var handle = NativeFiles.OpenCopyOutput(temporary);
                 held.Add(handle);
                 outputs.Add(handle);
                 var stamp = NativeFiles.Identify(handle);
-                if (stamp.Length != member.SourceStamp.Length || Digest(handle) != sourceHash ||
+                if (stamp.Length != member.SourceStamp.Length || Digest(handle, progress: n => Report?.Invoke(member.Relative, "校验", n, member.SourceStamp.Length)) != sourceHash ||
                     !NamedStreamsEqual(source, temporary) || NativeFiles.Identify(input[slot]) != member.SourceStamp)
                     throw new IOException("复制校验未通过：" + member.Relative);
                 verified.Add(new(member.Relative, slot, stamp, FullDigest(handle, temporary, sourceHash)));
@@ -239,7 +269,7 @@ sealed class Archive(string root, Store store)
     private static bool SameIdentity(Stamp left, Stamp right) =>
         left.Volume == right.Volume && left.IdLow == right.IdLow && left.IdHigh == right.IdHigh;
 
-    private static string Digest(SafeFileHandle file)
+    private static string Digest(SafeFileHandle file, SafeFileHandle? output = null, Action<long>? progress = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(1024 * 1024);
@@ -250,7 +280,9 @@ sealed class Archive(string root, Store store)
             while ((count = RandomAccess.Read(file, buffer.AsSpan(), offset)) > 0)
             {
                 hash.AppendData(buffer.AsSpan(0, count));
+                if (output != null) RandomAccess.Write(output, buffer.AsSpan(0, count), offset);
                 offset += count;
+                progress?.Invoke(offset);
             }
             return Convert.ToHexString(hash.GetHashAndReset());
         }

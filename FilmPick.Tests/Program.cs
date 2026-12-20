@@ -103,6 +103,55 @@ store.Write("journal", new { Pending = new { Group = new { Members = new[] {
 Check(archive.LegacyWarning().Length == 1 && archive.Run(groups).Completed == 0 && store.Read<LegacyJournal>("journal").Pending != null,
     "old move fenced and retained");
 Console.WriteLine("PASS: RAW grouping, copy and sidecars, no overwrite, retries, source integrity, interruption, legacy journals.");
+{
+    var folder = Path.Combine(area, "progress");
+    Put(folder, "1.mov", new string('x', 2100000));
+    Put(folder, "1.srt", "sub");
+    Put(folder, "2.mov", "second");
+    Put(folder, "3.mov", "third");
+    var scan = Catalog.Scan(folder, true);
+    var job = new Archive(folder, new Store(folder, state));
+    var batch = job.Plan(scan, MarkIt(scan, ("1.mov", Mark.Pick), ("2.mov", Mark.Pick), ("3.mov", Mark.Pick))).OrderBy(g => g.Main).ToArray();
+    bool stop = false;
+    job.Report = (_, stage, bytes, _) => stop |= stage == "复制" && bytes > 0;
+    job.StopRequested = () => stop;
+    var dst = Paths.TargetRoot(folder, Mark.Pick);
+    Check(job.Run(batch).Completed == 1 && job.Processed == 1 && File.Exists(Path.Combine(dst, "1.srt")) &&
+        Hash(Path.Combine(folder,"1.mov")) == Hash(Path.Combine(dst,"1.mov")), "stop at group boundary");
+    job.StopRequested = null;
+    using (File.Open(Path.Combine(folder, "2.mov"), FileMode.Open, FileAccess.Read, FileShare.None))
+        Check(job.Run(batch[1..]).Completed == 1 && job.Failed.Count == 1, "continue on locked source");
+    Check(job.Run(job.Failed.ToArray()).Completed == 1, "retry failed group");
+    Put(folder, "4.mov", "same");
+    var linked = Path.Combine(dst, "4.mov");
+    Check(LinkFixture(linked, Path.Combine(folder, "4.mov"), IntPtr.Zero), "create link");
+    scan = Catalog.Scan(folder, true);
+    Check(job.Run(job.Plan(scan, MarkIt(scan, ("4.mov", Mark.Pick)))).Conflicts == 1 &&
+        File.ReadAllText(linked) == "same" && File.ReadAllText(Path.Combine(folder,"4.mov")) == "same", "preserve hard links");
+}
+[System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint="CreateHardLinkW", ExactSpelling=true, CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+static extern bool LinkFixture(string target, string original, IntPtr security);
+
+if (Environment.GetEnvironmentVariable("FILMPICK_COPY_BENCH") == "1")
+{
+    foreach (var size in new[] { 65536, 64 * 1024 * 1024 })
+    foreach (var pass in Enumerable.Range(0, 4))
+    {
+        var folder = Path.Combine(area, $"bench-{size}-{pass}");
+        Put(folder, "clip.mov", "");
+        File.WriteAllBytes(Path.Combine(folder, "clip.mov"), new byte[size]);
+        var scan = Catalog.Scan(folder, true);
+        var job = new Archive(folder, new Store(folder, state)) { UseSystemCopy = pass is 0 or 3 };
+        var plan = job.Plan(scan, MarkIt(scan, ("clip.mov", Mark.Pick)));
+        var timer = Stopwatch.StartNew();
+        Check(job.Run(plan).Completed == 1, "timed copy");
+        var first = timer.ElapsedMilliseconds;
+        timer.Restart();
+        Check(job.Run(plan).Unchanged == 1, "timed duplicate");
+        Console.WriteLine($"bytes={size} native={job.UseSystemCopy} copy={first}ms repeat={timer.ElapsedMilliseconds}ms");
+    }
+}
+
 LutTests.Run(area);
 BrowseTests.Run(area, data);
 var thumbnail = new PixelSize(570, 375);
