@@ -600,7 +600,7 @@ public partial class MainWindow : Window
         if (scroll != null && before >= 0 && Queue.SelectedIndex != before)
         {
             var grid = FindQueueVisual<ThumbnailGrid>(Queue);
-            if (strip) scroll.ScrollToHorizontalOffset(offset + (grid?.RowShift(before, Queue.SelectedIndex) ?? 0));
+            if (strip && grid != null) { grid.Follow(before, Queue.SelectedIndex); return; }
             else scroll.ScrollToVerticalOffset(offset + (grid?.RowShift(before, Queue.SelectedIndex) ?? delta));
         }
         if (Queue.SelectedItem is Row row) Queue.ScrollIntoView(row);

@@ -187,6 +187,8 @@ public partial class MainWindow
         QueueColumn.MinWidth = strip ? 0 : 180;
         Workspace.ColumnDefinitions[1].Width = new(strip ? 0 : 10);
         Totals.MaxWidth = strip ? Math.Max(0, Workspace.ActualWidth - 985) : double.PositiveInfinity;
+        Totals.Visibility = strip && Workspace.ActualWidth < 1090 ? Visibility.Collapsed : Visibility.Visible;
+        FolderLabel.ToolTip = root;
         StripRow.MinHeight = strip ? 158 : 0;
         StripRow.MaxHeight = strip ? Math.Clamp(Workspace.ActualHeight - 356, 158, 340) : 0;
         StripRow.Height = new(strip ? Math.Min(ui.StripHeight, StripRow.MaxHeight) : 0);

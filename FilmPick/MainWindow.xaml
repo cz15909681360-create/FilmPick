@@ -141,9 +141,9 @@
                             <Button x:Name="QueueGridButton" ToolTip="侧边缩略图" Content="缩略图" Click="ShowThumbnailQueue" Margin="2,0,0,0" Padding="4,3"/>
                             <Button x:Name="StripButton" ToolTip="底部横向胶片带" Content="胶片带" Click="ShowStrip" Padding="2,3" Margin="3,0,0,0"/>
                         </UniformGrid>
-                        <TextBlock x:Name="Totals" Text="队列为空" Foreground="{StaticResource Quiet}" Margin="1,7,0,0" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="Totals" Margin="6,7,0,0" Text="队列为空" Foreground="{StaticResource Quiet}" TextWrapping="Wrap"/>
                     </StackPanel>
-                    <ListBox Grid.Row="3" x:Name="Queue" SelectionChanged="SelectRow" AutomationProperties.Name="素材列表"
+                    <ListBox Grid.Row="3" x:Name="Queue" PreviewMouseWheel="ScrollStrip" SelectionChanged="SelectRow" AutomationProperties.Name="素材列表"
                              ScrollViewer.CanContentScroll="True">
                         <ListBox.Resources>
                             <ItemsPanelTemplate x:Key="StripItems">

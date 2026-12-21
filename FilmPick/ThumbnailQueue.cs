@@ -46,6 +46,14 @@ public partial class MainWindow
     private void ShowThumbnailQueue(object sender, RoutedEventArgs args) => ChangeQueuePresentation(true);
 
     private bool strip;
+
+    private void ScrollStrip(object sender, System.Windows.Input.MouseWheelEventArgs e)
+    {
+        if (!strip || FindQueueVisual<ThumbnailGrid>(Queue) is not { Strip: true } grid) return;
+        grid.SetHorizontalOffset(grid.HorizontalOffset - grid.RowShift(0, 1) * e.Delta / 120d);
+        e.Handled = true;
+    }
+
     private void ShowStrip(object sender, RoutedEventArgs args) => ChangeQueuePresentation(true, true);
 
     private void ApplyStripLayout()
@@ -90,9 +98,8 @@ public partial class MainWindow
         var grid = FindQueueVisual<ThumbnailGrid>(Queue);
         var scroll = FindQueueVisual<ScrollViewer>(Queue);
         var first = grid?.FirstVisible ?? (int)(scroll?.VerticalOffset ?? 0);
-        var end = grid?.VisibleEnd ?? first + (int)Math.Ceiling(scroll?.ViewportHeight ?? 0);
         var selectedIndex = Queue.SelectedIndex;
-        var anchor = selectedIndex >= first && selectedIndex < end ? selectedIndex : first;
+        var anchor = selectedIndex >= 0 ? selectedIndex : first;
         var item = rows.ElementAtOrDefault(anchor);
         if (item == null) item = Queue.SelectedItem as Row;
         ui = view == Kind.Photo ? ui with { PhotoThumbnails = images, PhotoStrip = film } : ui with { VideoThumbnails = images, VideoStrip = film };
@@ -100,7 +107,7 @@ public partial class MainWindow
         SaveUi();
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
-            if (thumbnailView != images) return;
+            if (thumbnailView != images || strip != film || Queue.SelectedIndex != selectedIndex) return;
             if (item != null && visibleRows.GetValueOrDefault(item.Relative) is { } current) Queue.ScrollIntoView(current);
             Queue.Focus();
             ScheduleThumbnails();

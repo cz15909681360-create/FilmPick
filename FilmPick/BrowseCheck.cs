@@ -1,4 +1,6 @@
 using System.IO;
+using System.Windows.Media.Imaging;
+using System.Windows.Media;
 using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls.Primitives;
@@ -70,6 +72,34 @@ public partial class MainWindow
                   Queue.ItemContainerGenerator.ContainerFromIndex(0) is FrameworkElement top &&
                   below.TranslatePoint(new Point(), Queue).Y > top.TranslatePoint(new Point(), Queue).Y,
                 "默认单列照片网格布局");
+            void Snapshot(string name)
+            {
+                Layout.UpdateLayout();
+                var frame = new RenderTargetBitmap((int)Layout.ActualWidth, (int)Layout.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+                frame.Render(Layout);
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(frame));
+                using var file = File.Create(Path.Combine(appData, name + ".png"));
+                encoder.Save(file);
+            }
+            Snapshot("sidebar");
+            ShowStrip(this, new RoutedEventArgs());
+            await WaitUntil(() => FindQueueVisual<ThumbnailGrid>(Queue) is { Strip: true, ViewportHeight: > 0 }, "水平布局");
+            Check(ticket == photoTicket && Queue.SelectedItem == firstCard, "胶片带保留照片");
+            Snapshot("strip");
+            var initialWidth = Width;
+            var initialHeight = Height;
+            Width = MinWidth;
+            Height = MinHeight;
+            SetLibraryVisible(true);
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            Snapshot("compact");
+            Check(StripButton.IsVisible && LibraryPanel.IsVisible && Queue.ActualWidth > 0, "小窗口保留胶片带和 LUT 库");
+            SetLibraryVisible(false);
+            Width = initialWidth;
+            Height = initialHeight;
+            ShowThumbnailQueue(this, new RoutedEventArgs());
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
             var queueWidth = ui.QueueWidth;
             ui = ui with { QueueWidth = 418 };
             ApplyWorkspaceWidths();
@@ -184,6 +214,11 @@ public partial class MainWindow
             ToggleLut();
             await WaitUntil(() => videoCard.Thumbnail is { } image && SamplePhoto(image) == videoColor, "视频缩略图恢复原画面");
             ChangeQueuePresentation(false);
+            var oldMode = thumbnailView;
+            ShowStrip(this, new RoutedEventArgs());
+            await WaitUntil(() => FindQueueVisual<ThumbnailGrid>(Queue) is { Strip: true, ViewportHeight: > 0 }, "视频胶片带");
+            Check(ticket == videoTicket && Queue.SelectedItem == videoCard && videoReady, "胶片带无需重新打开视频");
+            ChangeQueuePresentation(oldMode);
             Check(ticket == videoTicket && Queue.SelectedItem == videoCard && videoReady, "切换视图无需重新打开视频");
             await WaitUntil(() => activeTrack?.At(0)?.Iso == "ISO 100", "载入同名 DJI SRT");
             var video = capture["视频.mov"].Metadata;
@@ -276,7 +311,30 @@ public partial class MainWindow
             await CheckDroppedAssets();
             var mxfChecked = File.Exists(Path.Combine(fixture, "avc-intra.MXF"));
             if (mxfChecked) await CheckMxf();
-            File.WriteAllText(output, "PASS: WPF browse, grades and multi-undo, archive, file drop, codec, chroma, bit depth, color, focal length, Tab, timed DJI data, LRF and software retry." +
+            var many = Directory.CreateDirectory(Path.Combine(appData, "胶片带长队列")).FullName;
+            for (var i = 0; i < 48; i++)
+                File.Copy(Path.Combine(fixture, $"PHOTO_{i % 2:00}.jpg"), Path.Combine(many, $"Flight_{i:000}.jpg"));
+            await OpenRoot(many);
+            BuildQueue(Kind.Photo);
+            ShowStrip(this, new RoutedEventArgs());
+            await WaitUntil(() => FindQueueVisual<ThumbnailGrid>(Queue) is { Strip: true, ExtentWidth: > 1500 }, "胶片带超出一屏");
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            MoveCursor(1);
+            await WaitUntil(() => FindQueueVisual<ThumbnailGrid>(Queue)?.FirstVisible == 1, "胶片带前进一格");
+            var filmGrid = FindQueueVisual<ThumbnailGrid>(Queue)!;
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            filmGrid.PageRight();
+            var manual = filmGrid.HorizontalOffset;
+            await Task.Delay(350);
+            Check(manual > 0 && Math.Abs(manual - filmGrid.HorizontalOffset) < 1 && Queue.SelectedIndex == 1, $"手动滚动不改变当前项 {manual} {filmGrid.HorizontalOffset} index={Queue.SelectedIndex}");
+            MoveCursor(1);
+            await WaitUntil(() => filmGrid.FirstVisible <= 2 && filmGrid.VisibleEnd > 2, "恢复跟随");
+            await WaitUntil(() => Queue.SelectedItem is Row { Thumbnail: not null }, "胶片带预览");
+            Snapshot("long-queue");
+            WindowState = WindowState.Maximized;
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            Snapshot("maximized");
+            File.WriteAllText(output, "PASS: horizontal strip, manual scrolling, selection follow, compact LUT layout.\nPASS: WPF browse, grades and multi-undo, archive, file drop, codec, chroma, bit depth, color, focal length, Tab, timed DJI data, LRF and software retry." +
                 (mxfChecked ? "\nPASS: MXF playback, original parameters and average bitrate, proxy, and copy archive." : ""));
             Application.Current.Shutdown(0);
 

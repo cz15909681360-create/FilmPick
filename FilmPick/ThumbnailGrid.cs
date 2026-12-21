@@ -32,8 +32,15 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
     private double extentHeight, offset;
     private int realizedStart = -1, realizedEnd = -1;
 
+    public void Follow(int from, int to)
+    {
+        if (from >= FirstVisible && from < VisibleEnd) SetOffset(offset + RowShift(from, to));
+        else SetOffset(to * rowHeight);
+        BringIndexIntoView(to);
+    }
+
     public double RowShift(int from, int to) => (to / columns - from / columns) * rowHeight;
-    public int FirstVisible => (int)(offset / rowHeight) * columns;
+    public int FirstVisible => (int)((offset + .00001) / rowHeight) * columns;
     public int VisibleEnd => (int)Math.Ceiling((offset + Length) / rowHeight) * columns;
     public int BufferedEnd => (int)Math.Ceiling((offset + 2 * Length) / rowHeight) * columns;
 

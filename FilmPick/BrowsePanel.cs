@@ -238,7 +238,7 @@ public partial class MainWindow
         rows = listed.Select((item, index) => new Row(item.Relative, index + 1, item.Mark) { Rating = item.Rating }).ToList();
         visibleRows = rows.ToDictionary(row => row.Relative, Paths.Comparer);
         var viewport = FindQueueVisual<ScrollViewer>(Queue);
-        var offset = (strip ? viewport?.HorizontalOffset : viewport?.VerticalOffset) ?? 0;
+        var offset = (strip ? FindQueueVisual<ThumbnailGrid>(Queue)?.HorizontalOffset : viewport?.VerticalOffset) ?? 0;
         var before = Queue.SelectedIndex;
         Queue.ItemsSource = rows;
         var at = selectedPath == null ? 0 : rows.FindIndex(row => Paths.Comparer.Equals(row.Relative, selectedPath));
