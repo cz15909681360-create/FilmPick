@@ -9,7 +9,7 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
 {
     private const double Gap = 6;
     private const double RowGap = 3;
-    private const double MinCardWidth = 205;
+    private const double MinCardWidth = 178;
     private const double CaptionHeight = 8;
     public static readonly DependencyProperty ImageHeightRatioProperty = DependencyProperty.Register(
         nameof(ImageHeightRatio), typeof(double), typeof(ThumbnailGrid),
@@ -20,6 +20,11 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
         get => (double)GetValue(ImageHeightRatioProperty);
         set => SetValue(ImageHeightRatioProperty, value);
     }
+    public bool Strip { get; set; }
+    private double Length => Strip ? viewport.Width : viewport.Height;
+    private Rect Card(int index) => Strip
+        ? new Rect(index * rowHeight - offset, 0, cardWidth, viewport.Height)
+        : new Rect(index % columns * (cardWidth + Gap), index / columns * rowHeight - offset, cardWidth, rowHeight - RowGap);
     private int columns = 1;
     private double cardWidth;
     private double rowHeight = 220;
@@ -29,8 +34,8 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
 
     public double RowShift(int from, int to) => (to / columns - from / columns) * rowHeight;
     public int FirstVisible => (int)(offset / rowHeight) * columns;
-    public int VisibleEnd => (int)Math.Ceiling((offset + viewport.Height) / rowHeight) * columns;
-    public int BufferedEnd => (int)Math.Ceiling((offset + 2 * viewport.Height) / rowHeight) * columns;
+    public int VisibleEnd => (int)Math.Ceiling((offset + Length) / rowHeight) * columns;
+    public int BufferedEnd => (int)Math.Ceiling((offset + 2 * Length) / rowHeight) * columns;
 
     protected override Size MeasureOverride(Size available)
     {
@@ -44,6 +49,12 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
         var nextColumns = Math.Max(1, (int)((width + Gap) / (MinCardWidth + Gap)));
         var nextWidth = Math.Max(0, (width - Gap * (nextColumns - 1)) / nextColumns);
         var nextHeight = Math.Max(49, (nextWidth - 10) * .4 * ImageHeightRatio) + CaptionHeight + RowGap;
+        if (Strip)
+        {
+            nextColumns = 1;
+            nextWidth = Math.Clamp((height - 32) / ImageHeightRatio, 120, 320);
+            nextHeight = nextWidth + Gap;
+        }
         if (nextColumns != columns || Math.Abs(nextHeight - rowHeight) > .01)
         {
             offset = anchor / nextColumns * nextHeight;
@@ -53,7 +64,7 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
         }
         var total = Math.Ceiling((double)count / columns) * rowHeight;
         var nextViewport = new Size(width, height);
-        var nextOffset = Math.Clamp(offset, 0, Math.Max(0, total - height));
+        var nextOffset = Math.Clamp(offset, 0, Math.Max(0, total - (Strip ? width : height)));
         var scrollChanged = nextViewport != viewport || total != extentHeight || nextOffset != offset;
         viewport = nextViewport;
         extentHeight = total;
@@ -81,7 +92,7 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
                         generator.PrepareItemContainer(child);
                     }
         }
-        foreach (UIElement child in children) child.Measure(new Size(cardWidth, rowHeight - RowGap));
+        foreach (UIElement child in children) child.Measure(Card(0).Size);
         return viewport;
     }
 
@@ -91,8 +102,7 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
         {
             var index = realizedStart + child;
             if (index >= 0)
-                InternalChildren[child].Arrange(new Rect(index % columns * (cardWidth + Gap),
-                    index / columns * rowHeight - offset, cardWidth, rowHeight - RowGap));
+                InternalChildren[child].Arrange(Card(index));
         }
         return size;
     }
@@ -108,9 +118,9 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
     {
         if (index < 0) return;
         var top = index / columns * rowHeight;
-        if (top < offset) SetVerticalOffset(top);
-        else if (top + rowHeight > offset + viewport.Height)
-            SetVerticalOffset(viewport.Height < rowHeight ? top : top + rowHeight - viewport.Height);
+        if (top < offset) SetOffset(top);
+        else if (top + rowHeight > offset + Length)
+            SetOffset(Length < rowHeight ? top : top + rowHeight - Length);
     }
 
     public Rect MakeVisible(Visual visual, Rect rectangle)
@@ -120,42 +130,42 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
         var index = owner.ItemContainerGenerator.IndexFromContainer(container);
         if (index < 0) return Rect.Empty;
         BringIndexIntoView(index);
-        var result = new Rect(index % columns * (cardWidth + Gap), index / columns * rowHeight - offset,
-            cardWidth, rowHeight - RowGap);
+        var result = Card(index);
         result.Intersect(new Rect(viewport));
         return result;
     }
 
     public bool CanVerticallyScroll { get; set; }
     public bool CanHorizontallyScroll { get; set; }
-    public double ExtentWidth => viewport.Width;
-    public double ExtentHeight => extentHeight;
+    public double ExtentWidth => Strip ? extentHeight : viewport.Width;
+    public double ExtentHeight => Strip ? viewport.Height : extentHeight;
     public double ViewportWidth => viewport.Width;
     public double ViewportHeight => viewport.Height;
-    public double HorizontalOffset => 0;
-    public double VerticalOffset => offset;
+    public double HorizontalOffset => Strip ? offset : 0;
+    public double VerticalOffset => Strip ? 0 : offset;
     public ScrollViewer? ScrollOwner { get; set; }
-    public void SetHorizontalOffset(double value) { }
+    public void SetHorizontalOffset(double value) { if (Strip) SetOffset(value); }
+    public void SetVerticalOffset(double value) { if (!Strip) SetOffset(value); }
 
-    public void SetVerticalOffset(double value)
+    public void SetOffset(double value)
     {
-        var next = Math.Clamp(value, 0, Math.Max(0, extentHeight - viewport.Height));
+        var next = Math.Clamp(value, 0, Math.Max(0, extentHeight - Length));
         if (next == offset) return;
         offset = next;
         InvalidateMeasure();
         ScrollOwner?.InvalidateScrollInfo();
     }
 
-    public void LineDown() => SetVerticalOffset(offset + 24);
-    public void LineUp() => SetVerticalOffset(offset - 24);
-    public void MouseWheelDown() => SetVerticalOffset(offset + 72);
-    public void MouseWheelUp() => SetVerticalOffset(offset - 72);
-    public void PageDown() => SetVerticalOffset(offset + viewport.Height);
-    public void PageUp() => SetVerticalOffset(offset - viewport.Height);
-    public void LineLeft() { }
-    public void LineRight() { }
-    public void MouseWheelLeft() { }
-    public void MouseWheelRight() { }
-    public void PageLeft() { }
-    public void PageRight() { }
+    public void LineDown() => SetOffset(offset + 24);
+    public void LineUp() => SetOffset(offset - 24);
+    public void MouseWheelDown() => SetOffset(offset + 72);
+    public void MouseWheelUp() => SetOffset(offset - 72);
+    public void PageDown() => SetOffset(offset + Length);
+    public void PageUp() => SetOffset(offset - viewport.Height);
+    public void LineLeft() => SetOffset(offset - rowHeight);
+    public void LineRight() => SetOffset(offset + rowHeight);
+    public void MouseWheelLeft() => LineLeft();
+    public void MouseWheelRight() => LineRight();
+    public void PageLeft() => SetOffset(offset - Length);
+    public void PageRight() => SetOffset(offset + Length);
 }

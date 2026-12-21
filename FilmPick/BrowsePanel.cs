@@ -238,7 +238,7 @@ public partial class MainWindow
         rows = listed.Select((item, index) => new Row(item.Relative, index + 1, item.Mark) { Rating = item.Rating }).ToList();
         visibleRows = rows.ToDictionary(row => row.Relative, Paths.Comparer);
         var viewport = FindQueueVisual<ScrollViewer>(Queue);
-        var offset = viewport?.VerticalOffset ?? 0;
+        var offset = (strip ? viewport?.HorizontalOffset : viewport?.VerticalOffset) ?? 0;
         var before = Queue.SelectedIndex;
         Queue.ItemsSource = rows;
         var at = selectedPath == null ? 0 : rows.FindIndex(row => Paths.Comparer.Equals(row.Relative, selectedPath));
@@ -246,7 +246,8 @@ public partial class MainWindow
         if (!resetPreview && restore == null && before >= 0 && Queue.SelectedIndex >= 0)
         {
             var shift = FindQueueVisual<ThumbnailGrid>(Queue)?.RowShift(before, Queue.SelectedIndex) ?? Queue.SelectedIndex - before;
-            viewport?.ScrollToVerticalOffset(offset + (advance ? shift : 0));
+            if (strip) viewport?.ScrollToHorizontalOffset(offset + (advance ? shift : 0));
+            else viewport?.ScrollToVerticalOffset(offset + (advance ? shift : 0));
         }
         if ((advance || resetPreview || restore != null || !Paths.Comparer.Equals(old, selectedPath)) && Queue.SelectedItem is Row row) Queue.ScrollIntoView(row);
         building = false;

@@ -45,9 +45,48 @@ public partial class MainWindow
     private void ShowTextQueue(object sender, RoutedEventArgs args) => ChangeQueuePresentation(false);
     private void ShowThumbnailQueue(object sender, RoutedEventArgs args) => ChangeQueuePresentation(true);
 
-    private void ChangeQueuePresentation(bool images)
+    private bool strip;
+    private void ShowStrip(object sender, RoutedEventArgs args) => ChangeQueuePresentation(true, true);
+
+    private void ApplyStripLayout()
     {
-        if (busy || thumbnailView == images) return;
+        Grid.SetRow(QueueShell, strip ? 2 : 0);
+        Grid.SetColumnSpan(QueueShell, strip ? 5 : 1);
+        Grid.SetColumnSpan(Queue, strip ? 4 : 1);
+        QueueHeading.Visibility = QueueSplitter.Visibility = strip ? Visibility.Collapsed : Visibility.Visible;
+        StripSplitter.Visibility = strip ? Visibility.Visible : Visibility.Collapsed;
+        void Move(FrameworkElement element, int col, int row)
+        {
+            Grid.SetColumn(element, strip ? col : 0);
+            Grid.SetRow(element, strip ? 0 : row);
+        }
+        Move(ModePanel, 1, 1);
+        Move(FilterPanel, 2, 2);
+        Move(FlagPanel, 3, 4);
+        var widths = QueueLayout.ColumnDefinitions;
+        widths[0].Width = strip ? new GridLength(136) : new GridLength(1, GridUnitType.Star);
+        widths[1].Width = new(strip ? 122 : 0);
+        widths[2].Width = strip ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        widths[3].Width = new(strip ? 168 : 0);
+        ModePanel.Margin = strip ? new Thickness(0,5,8,7) : new Thickness(0,13,0,8);
+        FlagPanel.Margin = new Thickness(0,strip ? 1 : 10,0,0);
+        FilterPanel.Orientation = strip ? Orientation.Horizontal : Orientation.Vertical;
+        FilterPanel.VerticalAlignment = VerticalAlignment.Center;
+        FilterPanel.Margin = new Thickness(0,0,0,strip ? 0 : 8);
+        SearchPanel.Width = strip ? 128 : double.NaN;
+        SortPanel.Width = strip ? 187 : double.NaN;
+        ViewPanel.Width = strip ? 180 : double.NaN;
+        SortPanel.Margin = ViewPanel.Margin = strip ? new Thickness(6,0,0,0) : new Thickness(0,6,0,0);
+        Totals.MaxWidth = strip ? Math.Max(0, Workspace.ActualWidth - 985) : double.PositiveInfinity;
+        Totals.TextTrimming = TextTrimming.CharacterEllipsis;
+        Totals.TextWrapping = strip ? TextWrapping.NoWrap : TextWrapping.Wrap;
+        ApplyWorkspaceWidths();
+        UpdateBottomLayout();
+    }
+
+    private void ChangeQueuePresentation(bool images, bool film = false)
+    {
+        if (busy || (thumbnailView == images && strip == film)) return;
         var grid = FindQueueVisual<ThumbnailGrid>(Queue);
         var scroll = FindQueueVisual<ScrollViewer>(Queue);
         var first = grid?.FirstVisible ?? (int)(scroll?.VerticalOffset ?? 0);
@@ -56,7 +95,7 @@ public partial class MainWindow
         var anchor = selectedIndex >= first && selectedIndex < end ? selectedIndex : first;
         var item = rows.ElementAtOrDefault(anchor);
         if (item == null) item = Queue.SelectedItem as Row;
-        ui = view == Kind.Photo ? ui with { PhotoThumbnails = images } : ui with { VideoThumbnails = images };
+        ui = view == Kind.Photo ? ui with { PhotoThumbnails = images, PhotoStrip = film } : ui with { VideoThumbnails = images, VideoStrip = film };
         ApplyQueuePresentation();
         SaveUi();
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
@@ -71,22 +110,35 @@ public partial class MainWindow
     private void ApplyQueuePresentation()
     {
         var images = view == Kind.Photo ? ui.PhotoThumbnails : ui.VideoThumbnails;
+        var oldStrip = strip;
+        strip = view == Kind.Photo ? ui.PhotoStrip : ui.VideoStrip;
+        images |= strip;
+        ApplyStripLayout();
+        StripButton.Foreground = (Brush)FindResource(strip ? "Accent" : "Ink");
+        foreach (var choice in new[] { QueueTextButton, QueueGridButton, StripButton })
+        {
+            bool selected = choice == (strip ? StripButton : images ? QueueGridButton : QueueTextButton);
+            choice.Background = (Brush)FindResource(selected ? "Selected" : "Panel");
+            choice.BorderBrush = (Brush)FindResource(selected ? "Accent" : "Panel");
+        }
         Queue.Tag = view == Kind.Photo ? 2d / 3 : 9d / 16;
         QueueTextButton.Foreground = (Brush)FindResource(images ? "Ink" : "Accent");
-        QueueGridButton.Foreground = (Brush)FindResource(images ? "Accent" : "Ink");
+        QueueGridButton.Foreground = (Brush)FindResource(images && !strip ? "Accent" : "Ink");
         AutomationProperties.SetHelpText(QueueTextButton, images ? "" : "当前视图");
-        AutomationProperties.SetHelpText(QueueGridButton, images ? "当前视图" : "");
-        if (thumbnailView == images) return;
+        AutomationProperties.SetHelpText(QueueGridButton, images && !strip ? "当前视图" : "");
+        AutomationProperties.SetHelpText(StripButton, strip ? "当前视图" : "");
+        if (thumbnailView == images && strip == oldStrip) return;
         thumbnailView = images;
         var wasBuilding = building;
         building = true;
         try
         {
-            Queue.ItemTemplate = images ? (DataTemplate)Queue.Resources["ThumbnailCard"] : queueTextTemplate;
-            Queue.ItemsPanel = images ? (ItemsPanelTemplate)Queue.Resources["ThumbnailGridItems"] : queueTextPanel;
+            Queue.ItemTemplate = images ? (DataTemplate)Queue.Resources[strip ? "StripCard" : "ThumbnailCard"] : queueTextTemplate;
+            Queue.ItemsPanel = images ? (ItemsPanelTemplate)Queue.Resources[strip ? "StripItems" : "ThumbnailGridItems"] : queueTextPanel;
             Queue.ItemContainerStyle = images ? (Style)Queue.Resources["ThumbnailItem"] : null;
             Queue.SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty,
-                images ? ScrollBarVisibility.Visible : ScrollBarVisibility.Auto);
+                strip ? ScrollBarVisibility.Disabled : images ? ScrollBarVisibility.Visible : ScrollBarVisibility.Auto);
+            Queue.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, strip ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled);
         }
         finally { building = wasBuilding; }
 

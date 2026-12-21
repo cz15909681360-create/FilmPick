@@ -37,7 +37,7 @@ record WorkKey(Key Key, ModifierKeys Modifiers = ModifierKeys.None)
 record WorkBinding(WorkAction Action, string Label, KeyTrigger Trigger, WorkKey[] Defaults, bool VideoOnly = false);
 
 record UiPreferences(double QueueWidth = 230, double LibraryWidth = 294, double BottomExtra = 0, double Speed = 3,
-    Dictionary<WorkAction, WorkKey[]>? Keys = null, bool PhotoThumbnails = false, bool VideoThumbnails = false, bool AutoPlay = true, bool NextOnEnd = false)
+    Dictionary<WorkAction, WorkKey[]>? Keys = null, bool PhotoThumbnails = false, bool VideoThumbnails = false, bool AutoPlay = true, bool NextOnEnd = false, bool PhotoStrip = false, bool VideoStrip = false, double StripHeight = 190)
 {
     public UiPreferences() : this(230, 294, 0, 3, null) { }
 }
@@ -132,7 +132,7 @@ public partial class MainWindow
                 double.IsFinite(saved.LibraryWidth) && saved.LibraryWidth >= 230 ? saved.LibraryWidth : 294,
                 double.IsFinite(saved.BottomExtra) && saved.BottomExtra >= 0 ? saved.BottomExtra : 0,
                 Speeds.Contains(saved.Speed) ? saved.Speed : 3,
-                MigrateKeys(saved.Keys), saved.PhotoThumbnails, saved.VideoThumbnails, saved.AutoPlay, saved.NextOnEnd);
+                MigrateKeys(saved.Keys), saved.PhotoThumbnails, saved.VideoThumbnails, saved.AutoPlay, saved.NextOnEnd, saved.PhotoStrip, saved.VideoStrip, Math.Clamp(saved.StripHeight, 158, 340));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
         holdTimer = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(350) };
@@ -146,7 +146,11 @@ public partial class MainWindow
         };
         Viewport.SizeChanged += (_, _) =>
         {
-            var narrow = Viewport.ActualWidth < 570;
+            var narrow = Viewport.ActualWidth < 620;
+            OptionsButton.Content = narrow ? "更多 ⋯" : "播放选项 ▾";
+            ReloadButton.Visibility = narrow && view == Kind.Video && Queue.SelectedItem != null ? Visibility.Collapsed : Visibility.Visible;
+            SpeedMenuButton.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+            LutToggle.MaxWidth = narrow ? 125 : 210;
             Grid.SetColumnSpan(PreviewIdentity, narrow ? 2 : 1);
             Grid.SetColumn(PreviewToolbar, narrow ? 0 : 1);
             Grid.SetColumnSpan(PreviewToolbar, narrow ? 2 : 1);
@@ -179,8 +183,14 @@ public partial class MainWindow
     {
         var libraryOpen = LibraryPanel.Visibility == Visibility.Visible;
         var available = (Workspace.ActualWidth > 0 ? Workspace.ActualWidth : Width - 28) - 422 - (libraryOpen ? 24 : 12);
-        var queue = Math.Clamp(ui.QueueWidth, 180, Math.Max(180, available - (libraryOpen ? 230 : 0)));
-        QueueColumn.MinWidth = 180;
+        var queue = strip ? 0 : Math.Clamp(ui.QueueWidth, 180, Math.Max(180, available - (libraryOpen ? 230 : 0)));
+        QueueColumn.MinWidth = strip ? 0 : 180;
+        Workspace.ColumnDefinitions[1].Width = new(strip ? 0 : 10);
+        Totals.MaxWidth = strip ? Math.Max(0, Workspace.ActualWidth - 985) : double.PositiveInfinity;
+        StripRow.MinHeight = strip ? 158 : 0;
+        StripRow.MaxHeight = strip ? Math.Clamp(Workspace.ActualHeight - 356, 158, 340) : 0;
+        StripRow.Height = new(strip ? Math.Min(ui.StripHeight, StripRow.MaxHeight) : 0);
+        StripGap.Height = new(strip ? 7 : 0);
         QueueColumn.Width = new(queue);
         LibraryColumn.MinWidth = libraryOpen ? 230 : 0;
         LibraryColumn.Width = new(libraryOpen ? Math.Clamp(ui.LibraryWidth, 230, Math.Max(230, available - queue)) : 0);
@@ -194,14 +204,15 @@ public partial class MainWindow
         VideoControls.Visibility = showVideo ? Visibility.Visible : Visibility.Collapsed;
         var baseline = showVideo ? 90 : 52;
         BottomRow.MinHeight = baseline;
-        var max = Math.Max(baseline, Workspace.ActualHeight - Math.Max(55, PreviewHeader.ActualHeight) - 5 - 160 - 2);
+        var max = Math.Max(baseline, Workspace.ActualHeight - (strip ? StripRow.Height.Value + 7 : 0) - Math.Max(55, PreviewHeader.ActualHeight) - 5 - 160 - 2);
         BottomRow.Height = new(Math.Min(baseline + ui.BottomExtra, max));
     }
 
     private void SaveLayoutDrag(object sender, DragCompletedEventArgs args)
     {
         if (args.Canceled || sender is not GridSplitter splitter) return;
-        if (splitter.ResizeDirection == GridResizeDirection.Rows)
+        if (splitter == StripSplitter) ui = ui with { StripHeight = StripRow.ActualHeight };
+        else if (splitter.ResizeDirection == GridResizeDirection.Rows)
             ui = ui with { BottomExtra = Math.Max(0, BottomRow.Height.Value - (VideoControls.IsVisible ? 90 : 52)) };
         else if (splitter == LutSplitter) ui = ui with { LibraryWidth = LibraryColumn.Width.Value };
         else ui = ui with { QueueWidth = QueueColumn.Width.Value };
@@ -217,7 +228,8 @@ public partial class MainWindow
         var reset = new MenuItem { Header = "恢复初始布局" };
         reset.Click += (_, _) =>
         {
-            ui = ui with { QueueWidth = 230, LibraryWidth = 294, BottomExtra = 0 };
+            ui = ui with { QueueWidth = 230, LibraryWidth = 294, BottomExtra = 0, PhotoStrip = false, VideoStrip = false, StripHeight = 190 };
+            ApplyQueuePresentation();
             ApplyWorkspaceWidths();
             UpdateBottomLayout();
             SaveUi();
@@ -367,7 +379,7 @@ public partial class MainWindow
     private void OpenSpeedMenu(object sender, RoutedEventArgs args)
     {
         CancelTransportInput();
-        var menu = new ContextMenu { PlacementTarget = SpeedMenuButton, Placement = PlacementMode.Top };
+        var menu = new ContextMenu { PlacementTarget = SpeedMenuButton.IsVisible ? SpeedMenuButton : SpeedButton, Placement = PlacementMode.Top };
         foreach (var speed in Speeds)
         {
             var item = new MenuItem { Header = RateText(speed), IsCheckable = true, IsChecked = ui.Speed == speed };

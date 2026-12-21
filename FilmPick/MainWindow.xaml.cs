@@ -595,12 +595,13 @@ public partial class MainWindow : Window
         if (busy || rows.Count == 0) return;
         var before = Queue.SelectedIndex;
         var scroll = FindQueueVisual<ScrollViewer>(Queue);
-        var offset = scroll?.VerticalOffset ?? 0;
+        var offset = (strip ? scroll?.HorizontalOffset : scroll?.VerticalOffset) ?? 0;
         Queue.SelectedIndex = Math.Clamp(before + delta, 0, rows.Count - 1);
         if (scroll != null && before >= 0 && Queue.SelectedIndex != before)
         {
             var grid = FindQueueVisual<ThumbnailGrid>(Queue);
-            scroll.ScrollToVerticalOffset(offset + (grid?.RowShift(before, Queue.SelectedIndex) ?? delta));
+            if (strip) scroll.ScrollToHorizontalOffset(offset + (grid?.RowShift(before, Queue.SelectedIndex) ?? 0));
+            else scroll.ScrollToVerticalOffset(offset + (grid?.RowShift(before, Queue.SelectedIndex) ?? delta));
         }
         if (Queue.SelectedItem is Row row) Queue.ScrollIntoView(row);
     }
@@ -832,7 +833,8 @@ public partial class MainWindow : Window
         PhotoTab.Foreground = (Brush)FindResource(view == Kind.Photo ? "Accent" : "Ink");
         VideoTab.Foreground = (Brush)FindResource(view == Kind.Video ? "Accent" : "Ink");
         Queue.IsEnabled = PhotoTab.IsEnabled = VideoTab.IsEnabled = AutoBox.IsEnabled = RecursiveBox.IsEnabled = !busy && root != null;
-        QueueTextButton.IsEnabled = QueueGridButton.IsEnabled = !busy;
+        StripButton.IsEnabled = QueueTextButton.IsEnabled = QueueGridButton.IsEnabled = !busy;
+        ReloadButton.Visibility = Viewport.ActualWidth < 620 && view == Kind.Video && hasItem ? Visibility.Collapsed : Visibility.Visible;
         OpenButton.IsEnabled = !busy && !libraryBusy;
         ArchiveButton.IsEnabled = !busy && journalAvailable && journal.Pending == null && legacyWarning.Length == 0 &&
             (selected + rejected > 0 || captureLoading);
