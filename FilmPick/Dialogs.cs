@@ -7,8 +7,8 @@ namespace FilmPick;
 
 class DetailDialog : Window
 {
-    protected readonly DockPanel Panel = new() { Margin = new Thickness(18), LastChildFill = true };
-    protected readonly StackPanel Actions = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+    protected readonly DockPanel Panel = new() { Margin = new Thickness(22), LastChildFill = true };
+    protected readonly WrapPanel Actions = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
 
     protected DetailDialog(string title, string summary)
     {
@@ -26,7 +26,7 @@ class DetailDialog : Window
         Content = Panel;
         var heading = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
         heading.Children.Add(new TextBlock { Text = title, FontSize = 22, FontWeight = FontWeights.SemiBold });
-        heading.Children.Add(new TextBlock { Text = summary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) });
+        heading.Children.Add(new TextBlock { Text = summary, Foreground = (Brush)FindResource("Quiet"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) });
         DockPanel.SetDock(heading, Dock.Top);
         Panel.Children.Add(heading);
         DockPanel.SetDock(Actions, Dock.Bottom);
