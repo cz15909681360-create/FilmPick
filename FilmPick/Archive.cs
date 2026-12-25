@@ -20,8 +20,16 @@ sealed record LegacyGroup(LegacyMember[] Members);
 sealed record LegacyMember(string Source, string Target);
 sealed record ArchiveResult(int Completed, int Unchanged, int Conflicts, List<string> Issues, bool RecoveryNeeded);
 
-sealed class Archive(string root, Store store)
+sealed class Archive(string root, Store store, MediaVolume? scannedVolume = null)
 {
+    private readonly MediaVolume volume = scannedVolume ?? MediaVolume.Read(root);
+
+    private void CheckVolume()
+    {
+        if (MediaVolume.Read(root) != volume)
+            throw new IOException("归档磁盘已更换，请重新打开素材文件夹。");
+    }
+
     internal bool UseSystemCopy { get; set; }
     internal Action<string, string, long, long>? Report { get; set; }
     internal Func<bool>? StopRequested { get; set; }
@@ -60,6 +68,7 @@ sealed class Archive(string root, Store store)
 
     public ArchiveResult Run(CopyGroup[] groups)
     {
+        CheckVolume();
         Failed.Clear();
         Processed = 0;
         var legacy = LegacyWarning();
@@ -105,16 +114,16 @@ sealed class Archive(string root, Store store)
                 var source = Paths.Below(root, member.Relative);
                 var target = Destination(group.Mark, member.Relative);
                 pins.Pin(Path.GetDirectoryName(source)!, false);
-                pins.Pin(Path.GetDirectoryName(target)!, true);
                 var sourceHandle = NativeFiles.OpenRead(source);
                 held.Add(sourceHandle);
-                if (NativeFiles.Identify(sourceHandle) != member.SourceStamp)
+                if (NativeFiles.Identify(sourceHandle, volume) != member.SourceStamp)
                     throw new IOException("源文件已变化：" + source);
+                pins.Pin(Path.GetDirectoryName(target)!, true);
                 if (NativeFiles.Exists(target))
                 {
                     var targetHandle = NativeFiles.OpenRead(target);
                     held.Add(targetHandle);
-                    var existing = NativeFiles.Identify(targetHandle);
+                    var existing = NativeFiles.Identify(targetHandle, volume);
                     if (SameIdentity(existing, member.SourceStamp) || existing.Length != member.SourceStamp.Length ||
                         Digest(sourceHandle, progress: n => Report?.Invoke(member.Relative, "比较原片", n, member.SourceStamp.Length)) != Digest(targetHandle, progress: n => Report?.Invoke(member.Relative, "比较副本", n, member.SourceStamp.Length)) || !NamedStreamsEqual(source, target))
                         throw new TargetConflict(target);
@@ -138,10 +147,10 @@ sealed class Archive(string root, Store store)
                 Progress(0);
                 string sourceHash;
                 var attributes = File.GetAttributes(source);
-                if (!UseSystemCopy && attributes is FileAttributes.Normal or FileAttributes.Archive && NativeFiles.NamedStreams(source).Count == 0)
+                if (!UseSystemCopy && attributes is FileAttributes.Normal or FileAttributes.Archive && (!volume.HasStreams || NativeFiles.NamedStreams(source).Count == 0))
                 {
                     using var output = File.OpenHandle(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                        FileOptions.SequentialScan, member.SourceStamp.Length);
+                        FileOptions.SequentialScan, volume.Fat ? 0 : member.SourceStamp.Length);
                     sourceHash = Digest(input[slot], output, Progress);
                     File.SetCreationTimeUtc(output, DateTime.FromFileTimeUtc(member.SourceStamp.Creation));
                     File.SetLastWriteTimeUtc(output, DateTime.FromFileTimeUtc(member.SourceStamp.Modified));
@@ -157,9 +166,9 @@ sealed class Archive(string root, Store store)
                 var handle = NativeFiles.OpenCopyOutput(temporary);
                 held.Add(handle);
                 outputs.Add(handle);
-                var stamp = NativeFiles.Identify(handle);
+                var stamp = NativeFiles.Identify(handle, volume);
                 if (stamp.Length != member.SourceStamp.Length || Digest(handle, progress: n => Report?.Invoke(member.Relative, "校验", n, member.SourceStamp.Length)) != sourceHash ||
-                    !NamedStreamsEqual(source, temporary) || NativeFiles.Identify(input[slot]) != member.SourceStamp)
+                    !NamedStreamsEqual(source, temporary) || NativeFiles.Identify(input[slot], volume) != member.SourceStamp)
                     throw new IOException("复制校验未通过：" + member.Relative);
                 verified.Add(new(member.Relative, slot, stamp, FullDigest(handle, temporary, sourceHash)));
                 transfer = transfer with { Verified = verified.ToArray() };
@@ -171,6 +180,17 @@ sealed class Archive(string root, Store store)
                 var target = Destination(group.Mark, missing[slot].Relative);
                 try { NativeFiles.Rename(outputs[slot], target); }
                 catch (IOException) when (NativeFiles.Exists(target)) { throw new TargetConflict(target); }
+                // FAT 目录项在跨目录重命名后可能换号。只从原来锁定的句柄刷新恢复记录。
+                if (volume.Fat)
+                {
+                    var published = NativeFiles.Identify(outputs[slot], volume);
+                    if (published != verified[slot].Stamp)
+                    {
+                        verified[slot] = verified[slot] with { Stamp = published };
+                        transfer = transfer with { Verified = verified.ToArray() };
+                        Save(transfer);
+                    }
+                }
                 Checkpoint?.Invoke("publish");
             }
             Save(null);
@@ -192,6 +212,7 @@ sealed class Archive(string root, Store store)
         var details = new List<string>();
         try
         {
+            CheckVolume();
             if (transfer.Token == Guid.Empty || transfer.Missing.Length == 0 ||
                 transfer.Verified.Length > transfer.Missing.Length)
                 throw new IOException("复制记录不完整。");
@@ -224,15 +245,17 @@ sealed class Archive(string root, Store store)
                     {
                         if (!NativeFiles.Exists(path)) continue;
                         pins.Pin(Path.GetDirectoryName(path)!, false);
-                        var found = NativeFiles.Inspect(path);
+                        var found = NativeFiles.Inspect(path, volume);
                         if (found == null) continue;
+                        if (volume.Fat && found.IdLow == 0 && found.IdHigh == 0)
+                            throw new IOException("文件系统没有返回可核对的副本标识，已保留文件：" + path);
                         if (!SameIdentity(found, verified.Stamp))
                         {
                             if (Paths.Comparer.Equals(path, target)) continue;
                             throw new IOException("暂存副本身份已变化：" + path);
                         }
                         using var handle = NativeFiles.OpenCopyOutput(path);
-                        if (NativeFiles.Identify(handle) != verified.Stamp || FullDigest(handle, path) != verified.Hash)
+                        if (NativeFiles.Identify(handle, volume) != verified.Stamp || FullDigest(handle, path) != verified.Hash)
                             throw new IOException("副本已变化，保留不动：" + path);
                         NativeFiles.RemoveOwnedCopy(handle);
                     }
@@ -289,8 +312,9 @@ sealed class Archive(string root, Store store)
         finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer); }
     }
 
-    private static bool NamedStreamsEqual(string source, string target)
+    private bool NamedStreamsEqual(string source, string target)
     {
+        if (!volume.HasStreams) return true;
         var sourceStreams = NativeFiles.NamedStreams(source);
         var targetStreams = NativeFiles.NamedStreams(target);
         if (sourceStreams.Count != targetStreams.Count) return false;
@@ -304,10 +328,11 @@ sealed class Archive(string root, Store store)
         return true;
     }
 
-    private static string FullDigest(SafeFileHandle handle, string path, string? mainHash = null)
+    private string FullDigest(SafeFileHandle handle, string path, string? mainHash = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(Convert.FromHexString(mainHash ?? Digest(handle)));
+        if (!volume.HasStreams) return Convert.ToHexString(hash.GetHashAndReset());
         foreach (var (name, _) in NativeFiles.NamedStreams(path).OrderBy(pair => pair.Key, Paths.Comparer))
         {
             hash.AppendData(System.Text.Encoding.Unicode.GetBytes(name.ToUpperInvariant() + "\0"));

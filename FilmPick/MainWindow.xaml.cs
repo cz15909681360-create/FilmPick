@@ -97,7 +97,8 @@ public partial class MainWindow : Window
     {
         await gradeTask;
         if (!SaveSession()) return;
-        var nextStore = new Store(nextRoot, appData);
+        var volume = await Task.Run(() => MediaVolume.Read(nextRoot));
+        var nextStore = new Store(volume.StoreKey(nextRoot), appData);
         var nextSession = await Task.Run(() => nextStore.Read<Session>("session"));
         var (nextCatalog, nextGrades, gradeError) = await Task.Run(() =>
         {
@@ -119,6 +120,7 @@ public partial class MainWindow : Window
                             SamePublishedIdentity(output.File, found.Stamp))
                             RebindSaved(nextSession, output.Target.Relative, before, found.Stamp);
         nextCatalog.Reconcile(nextSession);
+        if (nextCatalog.Volume != volume || MediaVolume.Read(nextRoot) != volume) throw new IOException("磁盘已更换，请重新打开素材目录。");
         var target = droppedFiles == null ? null : ResolveDroppedAsset(nextRoot, nextCatalog, nextSession, droppedFiles);
         if (droppedFiles != null && target == null) { ReportUnresolvedDrop(); return; }
         await StopVideo();
@@ -136,7 +138,7 @@ public partial class MainWindow : Window
         markHistory.Clear();
         markBaselines.Clear();
         store = nextStore;
-        archive = new Archive(root, store);
+        archive = new Archive(root, store, nextCatalog.Volume);
         session = nextSession;
         catalog = nextCatalog;
         OpenGrades(nextGrades, gradeError);
@@ -169,6 +171,7 @@ public partial class MainWindow : Window
             await gradeTask;
             await StopVideo();
             var next = await Task.Run(() => Catalog.Scan(root, desired));
+            if (next.Volume != catalog.Volume) throw new IOException("磁盘已更换，请重新打开素材目录。");
             catalog = next;
             session.Recursive = desired;
             catalog.Reconcile(session);

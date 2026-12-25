@@ -8,7 +8,7 @@ import tempfile
 import sys
 
 root = Path("../artifacts").resolve()
-exe = Path(sys.argv[1]).resolve(strict=True) if len(sys.argv) > 1 else root / "FilmPick-2.0.0-win-x64.exe"
+exe = Path(sys.argv[1]).resolve(strict=True) if len(sys.argv) > 1 else root / "FilmPick-2.0.1-win-x64.exe"
 out = Path(tempfile.mkdtemp(prefix="verify-", dir=root))
 clip = out / "test.mp4"
 subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",

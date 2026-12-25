@@ -152,6 +152,7 @@ if (Environment.GetEnvironmentVariable("FILMPICK_COPY_BENCH") == "1")
     }
 }
 
+VolumeTests.Run(area);
 LutTests.Run(area);
 BrowseTests.Run(area, data);
 var thumbnail = new PixelSize(570, 375);

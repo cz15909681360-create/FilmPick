@@ -33,6 +33,45 @@ sealed class Session
     public Dictionary<string, SavedLink> Links { get; set; } = new(Paths.Comparer);
 }
 
+// 盘符可能被另一张卡复用，能力与序列号只在本次打开期间有效。
+readonly record struct MediaVolume(DriveType Type, string Format, uint Serial, uint Flags)
+{
+    public bool Fat => Format is "FAT" or "FAT32" or "EXFAT";
+    public bool HasStreams => (Flags & 0x00040000) != 0; // FILE_NAMED_STREAMS
+    public string StoreKey(string root) => Type == DriveType.Fixed && Format == "NTFS"
+        ? root : $"{root}|{Format}|{Serial:X8}";
+
+    public static MediaVolume Validate(DriveType type, string format, uint serial, uint flags)
+    {
+        if (type is not (DriveType.Fixed or DriveType.Removable))
+            throw new IOException("请选择本机硬盘、移动硬盘、U 盘或存储卡中的文件夹。");
+        var result = new MediaVolume(type, format.ToUpperInvariant(), serial, flags);
+        if (!result.Fat && result.Format is not ("NTFS" or "REFS"))
+            throw new IOException($"暂不支持文件系统 {format}，可使用 NTFS、exFAT、FAT32、FAT 或 ReFS。");
+        return result;
+    }
+
+    public static MediaVolume Read(string path)
+    {
+        var root = Path.GetPathRoot(path)!;
+        var drive = new DriveInfo(root);
+        var type = drive.DriveType;
+        if (type is not (DriveType.Fixed or DriveType.Removable))
+            throw new IOException("请确认磁盘已连接，并选择本地磁盘或存储卡中的文件夹。");
+        var name = new StringBuilder(64);
+        if (!GetVolumeInformation(root, IntPtr.Zero, 0, out var serial, out _, out var flags, name, name.Capacity))
+            throw new IOException($"无法读取 {root} 的文件系统，请确认设备已就绪。", new Win32Exception(Marshal.GetLastWin32Error()));
+#if FILMPICK_TESTS
+        if (VolumeTests.Profile is { } profile) return profile with { Serial = serial };
+#endif
+        return Validate(type, name.ToString(), serial, flags);
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetVolumeInformation(string root, IntPtr label, int labelLength,
+        out uint serial, out uint maxComponent, out uint flags, StringBuilder format, int formatLength);
+}
+
 static class Paths
 {
     public static readonly StringComparer Comparer = StringComparer.OrdinalIgnoreCase;
@@ -43,9 +82,7 @@ static class Paths
         var driveRoot = Path.GetPathRoot(full)!;
         if (driveRoot.Length != 3 || Comparer.Equals(full, driveRoot))
             throw new IOException("请选择本机盘符下的素材文件夹，不要选盘符根目录或网络路径。");
-        var drive = new DriveInfo(driveRoot);
-        if (drive.DriveType != DriveType.Fixed || drive.DriveFormat != "NTFS")
-            throw new IOException("首版只支持本机 NTFS 固定磁盘。");
+        _ = MediaVolume.Read(full);
         using var pins = new DirectoryPins();
         pins.Pin(full, false);
         return full;
@@ -123,9 +160,12 @@ sealed class Catalog
 
     private readonly HashSet<string> unread = new(Paths.Comparer);
     private readonly List<string> unreadTrees = [];
+    public MediaVolume Volume { get; private init; }
+
     public static Catalog Scan(string root, bool recursive)
     {
-        var result = new Catalog();
+        var volume = MediaVolume.Read(root);
+        var result = new Catalog { Volume = volume };
         var todo = new Stack<string>();
         todo.Push(root);
         while (todo.TryPop(out var directory))
@@ -148,7 +188,7 @@ sealed class Catalog
                     var relative = Path.GetRelativePath(root, entry.FullName);
                     try
                     {
-                        var stamp = NativeFiles.Inspect(entry.FullName) ?? throw new IOException("文件已消失。");
+                        var stamp = NativeFiles.Inspect(entry.FullName, volume) ?? throw new IOException("文件已消失。");
                         if (!result.Files.TryAdd(relative, new MediaFile(relative, stamp)))
                             throw new IOException("存在仅大小写不同的文件名，不能安全归档。");
                         if (Photos.Contains(entry.Extension) || Raw.Contains(entry.Extension)) result.Main.Add(relative, Kind.Photo);
@@ -169,6 +209,7 @@ sealed class Catalog
             }
         }
 
+        if (MediaVolume.Read(root) != volume) throw new IOException("扫描期间磁盘已更换，请重新打开。");
         var stems = result.Main.Keys.GroupBy(name => Path.ChangeExtension(name, null), Paths.Comparer)
             .ToDictionary(group => group.Key, group => group.ToArray(), Paths.Comparer);
         foreach (var candidates in stems.Values)
@@ -263,12 +304,12 @@ static class NativeFiles
     private const uint ReadAttributes = 0x80, Delete = 0x10000;
     private const uint OpenReparse = 0x00200000, BackupSemantics = 0x02000000;
 
-    public static Stamp? Inspect(string path)
+    public static Stamp? Inspect(string path, MediaVolume? volume = null)
     {
         using var handle = CreateFile(Long(path), ReadAttributes, 7, IntPtr.Zero, 3, OpenReparse | BackupSemantics, IntPtr.Zero);
         if (handle.IsInvalid && Marshal.GetLastWin32Error() is 2 or 3) return null;
         CheckHandle(handle, path, false);
-        return Identify(handle);
+        return Identify(handle, volume ?? MediaVolume.Read(path));
     }
 
     public static bool Exists(string path)
@@ -299,10 +340,17 @@ static class NativeFiles
             throw new IOException("不跟随链接，也不归档非普通文件：" + path);
     }
 
-    public static Stamp Identify(SafeFileHandle handle)
+    public static Stamp Identify(SafeFileHandle handle, MediaVolume volume)
     {
-        if (!GetFileInformationByHandle(handle, out var info) ||
-            !GetFileInformationByHandleEx(handle, 18, out var id, 24)) throw Error("读取文件标识");
+        if (!GetFileInformationByHandle(handle, out var info)) throw Error("读取文件属性");
+        FileId id;
+        // FAT 系列使用目录条目索引，ReFS 则必须保留完整的 128 位文件标识。
+        if (info.Serial != volume.Serial) throw new IOException("磁盘已更换，请重新打开素材目录。");
+        if (volume.Fat)
+        {
+            id = new FileId { Volume = info.Serial, Low = ((ulong)info.IndexHigh << 32) | info.IndexLow };
+        }
+        else if (!GetFileInformationByHandleEx(handle, 18, out id, 24)) throw Error("读取文件标识");
         return new(id.Volume, id.Low, id.High, Join(info.CreationHigh, info.CreationLow),
             Join(info.WriteHigh, info.WriteLow), Join(info.SizeHigh, info.SizeLow));
     }
@@ -358,7 +406,14 @@ static class NativeFiles
     public static void RemoveOwnedCopy(SafeFileHandle handle)
     {
         var flags = 0x13;
-        if (!SetFileInformationByHandle(handle, 21, ref flags, 4)) throw Error("清理未提交的归档副本");
+        if (SetFileInformationByHandle(handle, 21, ref flags, 4)) return;
+        // 较旧的驱动只支持 FileDispositionInfo。仍然仅操作已经核验过的同一个句柄。
+        if (Marshal.GetLastWin32Error() is 1 or 50 or 87 or 120)
+        {
+            flags = 1;
+            if (SetFileInformationByHandle(handle, 4, ref flags, 4)) return;
+        }
+        throw Error("清理未提交的归档副本");
     }
 
     private static long Join(uint high, uint low) => ((long)high << 32) | low;

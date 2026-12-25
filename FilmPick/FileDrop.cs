@@ -62,7 +62,8 @@ public partial class MainWindow
         try
         {
             var batch = await Task.Run(() => DropBatch.Read(paths));
-            if (batch.Files == null || root == null || !CoversDropFolder(root, session.Recursive, batch.Folder))
+            if (batch.Files == null || root == null || !CoversDropFolder(root, session.Recursive, batch.Folder) ||
+                MediaVolume.Read(batch.Folder) != catalog.Volume)
                 await LoadRoot(batch.Folder, batch.Files);
             else
                 await SelectInOpenFolder(root, batch.Files);

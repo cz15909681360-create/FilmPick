@@ -15,7 +15,7 @@ record GradeChange(int? Stars = null, Mark? Flag = null)
 
 record GradeTarget(string Relative, Stamp? Before);
 record GradePlan(MediaFile[] Media, GradeTarget[] Targets);
-record GradeStage(GradeTarget Target, Stamp File, string Hash);
+record GradeStage(GradeTarget Target, Stamp File, string Hash, string? OriginalHash = null, bool Fat = false);
 record GradeTransaction(Guid Id, GradeChange Change, GradeStage[] Staged);
 record PendingGrade(GradeChange Change, Stamp Anchor, GradePlan? Plan = null, GradeTransaction? Transaction = null);
 
@@ -57,6 +57,7 @@ sealed class GradeWriter(string root, string? executable = null)
     {
         var id = Guid.NewGuid();
         var prepared = new List<GradeStage>();
+        var fat = MediaVolume.Read(root).Fat;
         var directory = StageDirectory(plan, id);
         using var pins = new DirectoryPins();
         pins.Pin(Path.GetDirectoryName(directory)!, false);
@@ -79,6 +80,7 @@ sealed class GradeWriter(string root, string? executable = null)
                     NativeFiles.CopyNew(original, stage);
                 EnsureStamp(original, target.Before);
 
+                var originalHash = fat && target.Before != null ? Hash(stage) : null;
                 var embedded = !Path.GetExtension(stage).Equals(".xmp", StringComparison.OrdinalIgnoreCase);
                 var before = embedded ? await InspectImage(stage).ConfigureAwait(false) : null;
                 var args = WriteArgs(stage, change);
@@ -91,7 +93,7 @@ sealed class GradeWriter(string root, string? executable = null)
                         throw new IOException($"元数据回读校验失败：{target.Relative} · {field.Tag}");
                 using (var stream = new FileStream(stage, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
                     stream.Flush(flushToDisk: true);
-                prepared.Add(new(target, NativeFiles.Inspect(stage)!, Hash(stage)));
+                prepared.Add(new(target, NativeFiles.Inspect(stage)!, Hash(stage), originalHash, fat));
             }
             CheckMedia(plan, null);
             return new(id, change, prepared.ToArray());
@@ -114,7 +116,7 @@ sealed class GradeWriter(string root, string? executable = null)
             throw new IOException("待写入记录不完整。");
         for (var i = 0; i < transaction.Staged.Length; i++)
             RestoreVacantOriginal(Paths.Below(root, transaction.Staged[i].Target.Relative),
-                Path.Combine(directory, $"{i}.backup"), transaction.Staged[i].Target.Before);
+                Path.Combine(directory, $"{i}.backup"), transaction.Staged[i]);
         CheckMedia(plan, transaction);
         for (var i = 0; i < transaction.Staged.Length; i++)
         {
@@ -136,7 +138,8 @@ sealed class GradeWriter(string root, string? executable = null)
             {
                 var stage = StagePath(directory, i, item.Target);
                 using var held = item.Target.Before == null ? null : NativeFiles.OpenMetadataTarget(path);
-                if (held != null && NativeFiles.Identify(held) != item.Target.Before)
+                if (held != null && (NativeFiles.Identify(held, MediaVolume.Read(path)) != item.Target.Before ||
+                    (item.OriginalHash != null && Hash(path) != item.OriginalHash)))
                     throw new IOException("写入前文件已改变：" + item.Target.Relative);
                 if (held == null) File.Move(stage, path);
                 else
@@ -146,7 +149,7 @@ sealed class GradeWriter(string root, string? executable = null)
                     try { File.Replace(stage, path, backup); }
                     catch (IOException)
                     {
-                        RestoreVacantOriginal(path, backup, item.Target.Before);
+                        RestoreVacantOriginal(path, backup, item);
                         throw;
                     }
                 }
@@ -170,9 +173,16 @@ sealed class GradeWriter(string root, string? executable = null)
             {
                 using var pins = new DirectoryPins();
                 pins.Pin(directory, false);
+                if (!transaction.Staged.Select(s => s.Target).SequenceEqual(plan.Targets)) continue;
                 for (var i = 0; i < plan.Targets.Length; i++)
-                    RestoreVacantOriginal(Paths.Below(root, plan.Targets[i].Relative),
-                        Path.Combine(directory, $"{i}.backup"), plan.Targets[i].Before);
+                {
+                    var path = Paths.Below(root, plan.Targets[i].Relative);
+                    var staged = transaction.Staged[i];
+                    RestoreVacantOriginal(path, Path.Combine(directory, $"{i}.backup"), staged);
+                    // 移动发布后断电时，只有内容与暂存摘要一致才重新绑定新目录项。
+                    if (staged.Fat && Published(path, staged))
+                        transaction.Staged[i] = staged with { File = NativeFiles.Inspect(path)! };
+                }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
             {
@@ -197,10 +207,16 @@ sealed class GradeWriter(string root, string? executable = null)
         if (NativeFiles.Inspect(path) != expected) throw new IOException("文件已变化或无法确认归属：" + path);
     }
 
-    private static void RestoreVacantOriginal(string path, string backup, Stamp? expected)
+    private static void RestoreVacantOriginal(string path, string backup, GradeStage item)
     {
-        if (expected != null && NativeFiles.Inspect(path) == null && NativeFiles.Inspect(backup) == expected)
-            File.Move(backup, path);
+        if (item.Target.Before is not { } expected || NativeFiles.Inspect(path) != null ||
+            NativeFiles.Inspect(backup) is not { } found) return;
+        // FAT 的重命名可能改变目录索引，恢复前核对原文件完整摘要。
+        var matches = item.Fat
+            ? found.Volume == expected.Volume && found.Length == expected.Length &&
+              item.OriginalHash != null && Hash(backup) == item.OriginalHash
+            : found == expected;
+        if (matches) File.Move(backup, path);
     }
 
     private static bool Published(string path, GradeStage stage)
@@ -208,7 +224,7 @@ sealed class GradeWriter(string root, string? executable = null)
         var current = NativeFiles.Inspect(path);
         if (current == null) return false;
         var staged = stage.File;
-        return current.Volume == staged.Volume && current.IdLow == staged.IdLow && current.IdHigh == staged.IdHigh &&
+        return current.Volume == staged.Volume && (stage.Fat || (current.IdLow == staged.IdLow && current.IdHigh == staged.IdHigh)) &&
             current.Length == staged.Length && Hash(path) == stage.Hash;
     }
 
