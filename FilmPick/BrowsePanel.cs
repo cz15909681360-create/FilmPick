@@ -112,6 +112,7 @@ public partial class MainWindow
         browse = view == Kind.Photo ? browse with { Photo = order } : browse with { Video = order };
         RefreshBrowseWidgets();
         RefreshQueue();
+        if (CurrentRow != null) Queue.ScrollIntoView(CurrentRow);
         SaveBrowse();
         Queue.Focus();
     }
@@ -202,26 +203,33 @@ public partial class MainWindow
 
     private void SetRating(int stars)
     {
-        if (busy || Queue.SelectedItem is not Row row) return;
-        if (UsesStandardGrades(row.Relative))
+        var action = stars == 0 ? "清除星级" : $"设为 {stars} 星";
+        var targets = EditTargets(action);
+        if (targets.Length == 0 || !QueueGrades(targets.Select(path => (path, new GradeChange(Stars: stars))))) return;
+        foreach (var path in targets)
         {
-            if (!QueueGrade(row.Relative, new(Stars: stars))) return;
+            if (!UsesStandardGrades(path))
+            {
+                var key = catalog.RawCompanions.GetValueOrDefault(path) ?? path;
+                session.Ratings[key] = new(stars, catalog.Files[key].Stamp);
+            }
+            visibleRows[path].Rating = stars;
         }
-        else
-        {
-            var key = catalog.RawCompanions.GetValueOrDefault(row.Relative) ?? row.Relative;
-            session.Ratings[key] = new(stars, catalog.Files[key].Stamp);
-        }
-        row.Rating = stars;
         QueueSave();
         if (Order.Field == SortField.Rating || Filter.Stars != 0) RefreshQueue();
         else UpdateControls();
+        if (targets.Length > 1) Status($"已为 {targets.Length} 项素材{action}");
     }
 
     private void RefreshQueue(bool resetPreview = false, bool advance = false, string? restore = null)
     {
         if (root == null) return;
-        var old = (Queue.SelectedItem as Row)?.Relative;
+        var old = CurrentRow?.Relative;
+        var oldAnchor = rangeAnchor?.Relative;
+        var before = CurrentIndex;
+        var keepSelection = !resetPreview && !advance && (MultiSelecting || (rows.Count > 0 && SelectionSize == 0));
+        var saved = keepSelection ? Queue.SelectedItems.Cast<Row>().Select(row => row.Relative).ToArray() : [];
+        if (resetPreview) additiveSelection = false;
         var filter = Filter;
         var order = Order;
         var listed = new List<BrowseItem>();
@@ -234,27 +242,44 @@ public partial class MainWindow
         var visible = listed.Select(item => item.Relative).ToHashSet(Paths.Comparer);
         var selectedPath = restore != null && visible.Contains(restore) ? restore :
             Browse.Next(resetPreview ? null : old, rows.Select(row => row.Relative).ToArray(), visible, advance);
-        building = true;
-        rows = listed.Select((item, index) => new Row(item.Relative, index + 1, item.Mark) { Rating = item.Rating }).ToList();
+        rows = listed.Select((item, index) => new Row(item.Relative, index + 1, item.Mark)
+        {
+            Rating = item.Rating,
+            Format = catalog.RawCompanions.ContainsKey(item.Relative) ? "RAW + JPG" : Path.GetExtension(item.Relative).TrimStart('.').ToUpperInvariant()
+        }).ToList();
         visibleRows = rows.ToDictionary(row => row.Relative, Paths.Comparer);
         var viewport = FindQueueVisual<ScrollViewer>(Queue);
         var offset = (strip ? FindQueueVisual<ThumbnailGrid>(Queue)?.HorizontalOffset : viewport?.VerticalOffset) ?? 0;
-        var before = Queue.SelectedIndex;
-        Queue.ItemsSource = rows;
-        var at = selectedPath == null ? 0 : rows.FindIndex(row => Paths.Comparer.Equals(row.Relative, selectedPath));
-        Queue.SelectedIndex = rows.Count == 0 ? -1 : Math.Max(0, at);
-        if (!resetPreview && restore == null && before >= 0 && Queue.SelectedIndex >= 0)
+        building = true;
+        try
         {
-            var shift = FindQueueVisual<ThumbnailGrid>(Queue)?.RowShift(before, Queue.SelectedIndex) ?? Queue.SelectedIndex - before;
+            Queue.ItemsSource = rows;
+            if (keepSelection)
+            {
+                var retained = saved.Where(visibleRows.ContainsKey).Select(path => visibleRows[path]).ToArray();
+                ReplaceSelection(retained);
+                CurrentRow = old != null && visibleRows.TryGetValue(old, out var kept) ? kept : retained.LastOrDefault();
+                rangeAnchor = oldAnchor == null ? CurrentRow : visibleRows.GetValueOrDefault(oldAnchor) ?? CurrentRow;
+            }
+            else
+            {
+                CurrentRow = selectedPath == null ? rows.FirstOrDefault() : visibleRows.GetValueOrDefault(selectedPath) ?? rows.FirstOrDefault();
+                rangeAnchor = CurrentRow;
+                Queue.SelectedItem = CurrentRow;
+            }
+        }
+        finally { building = false; }
+        if (!resetPreview && restore == null && before >= 0 && CurrentIndex >= 0)
+        {
+            var shift = FindQueueVisual<ThumbnailGrid>(Queue)?.RowShift(before, CurrentIndex) ?? CurrentIndex - before;
             if (strip) viewport?.ScrollToHorizontalOffset(offset + (advance ? shift : 0));
             else viewport?.ScrollToVerticalOffset(offset + (advance ? shift : 0));
         }
-        if ((advance || resetPreview || restore != null || !Paths.Comparer.Equals(old, selectedPath)) && Queue.SelectedItem is Row row) Queue.ScrollIntoView(row);
-        building = false;
-        if (resetPreview || !Paths.Comparer.Equals(old, (Queue.SelectedItem as Row)?.Relative)) ShowCurrent(advance);
+        if ((advance || resetPreview || restore != null || !Paths.Comparer.Equals(old, CurrentRow?.Relative)) && CurrentRow is Row row) Queue.ScrollIntoView(row);
+        if (resetPreview || CurrentRow == null || !Paths.Comparer.Equals(old, CurrentRow.Relative)) ShowCurrent(advance);
         else
         {
-            if (view == Kind.Photo) lastPhotoIndex = Queue.SelectedIndex;
+            if (view == Kind.Photo) lastPhotoIndex = CurrentIndex;
             PrioritizeCapture();
         }
         UpdateControls();
@@ -308,7 +333,7 @@ public partial class MainWindow
                     Dispatcher.Invoke(() =>
                     {
                         if (indexCancellation != token) return;
-                        var current = (Queue.SelectedItem as Row)?.Relative;
+                        var current = CurrentRow?.Relative;
                         var refreshCurrent = false;
                         foreach (var (path, value) in batch)
                         {
@@ -386,14 +411,16 @@ public partial class MainWindow
 
     private void PrioritizeCapture()
     {
-        var at = Math.Max(0, Queue.SelectedIndex);
+        var at = Math.Max(0, CurrentIndex);
         captureIndex.Prioritize(rows.Skip(at).Take(13).Select(row => row.Relative)
             .Concat(modeItems.Take(12)).Distinct(Paths.Comparer).ToArray());
     }
 
     private void UpdateBrowseIndicators()
     {
-        var rating = Queue.SelectedItem is Row row ? RatingOf(row.Relative) : null;
+        var rating = CurrentRow is Row row ? RatingOf(row.Relative) : null;
+        var mixed = SelectionSize > 1 && Queue.SelectedItems.Cast<Row>().Any(item => item.Rating != rating);
+        if (mixed) rating = null;
         for (var i = 0; i < 5; i++)
         {
             var star = (Button)RatingStrip.Children[i];
@@ -401,18 +428,20 @@ public partial class MainWindow
             star.Content = filled ? "★" : "☆";
             star.Foreground = (System.Windows.Media.Brush)FindResource(filled ? "Accent" : "Quiet");
         }
-        RatingStrip.IsEnabled = !busy && Queue.SelectedItem is Row;
-        GradeLocation.Text = Queue.SelectedItem is Row current ? GradeStorageLabel(current.Relative) : "";
+        RatingStrip.IsEnabled = !busy && CurrentRow is Row;
+        GradeLocation.Text = mixed ? "星级不一" : SelectionSize > 1 ? "批量评分" : CurrentRow is Row current ? GradeStorageLabel(current.Relative) : "";
         GradeLocation.ToolTip = GradeLocation.Text;
         NameFilter.IsEnabled = OrderField.IsEnabled = FilterButton.IsEnabled = OrderDirection.IsEnabled = !busy && root != null;
         ClearFiltersButton.IsEnabled = !busy && root != null;
         var totals = modeItems.Length == 0 ? "队列为空" : $"匹配 {rows.Count} / {modeItems.Length} 条";
-        if (Queue.SelectedIndex >= 0) totals += $" · 第 {Queue.SelectedIndex + 1} 条";
+        if (CurrentIndex >= 0) totals += $" · 第 {CurrentIndex + 1} 条";
         Totals.Text = totals + (captureLoading ? "\n读取拍摄信息…" : "");
     }
 
     private bool BrowseTextFocus(KeyEventArgs args) =>
         FilterPopup.IsOpen || OrderField.IsDropDownOpen || LibraryPanel.IsKeyboardFocusWithin ||
         Keyboard.FocusedElement is TextBoxBase or DatePicker or Calendar or ComboBox ||
-        args.OriginalSource is TextBoxBase or Slider or Thumb or MenuItem;
+        args.OriginalSource is TextBoxBase or Thumb or MenuItem ||
+        (args.OriginalSource is Slider && (args.OriginalSource != GallerySize ||
+            args.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.PageUp or Key.PageDown));
 }

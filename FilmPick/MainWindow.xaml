@@ -19,7 +19,7 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <StackPanel x:Name="SelectionToolbar" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left">
                     <Border Width="36" Height="36" Background="{StaticResource Selected}" CornerRadius="7" Margin="0,0,11,0">
                         <Path Data="M 2,2 L 8,2 M 2,2 L 2,8 M 18,2 L 12,2 M 18,2 L 18,8 M 2,18 L 2,12 M 2,18 L 8,18 M 18,18 L 18,12 M 18,18 L 12,18 M 8,7 L 14,10 L 8,13 Z"
                               Stroke="{StaticResource Accent}" StrokeThickness="1.6" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -28,8 +28,24 @@
                         <TextBlock Text="FilmPick" FontSize="21" FontWeight="SemiBold"/>
                         <TextBlock x:Name="VersionLabel" Foreground="{StaticResource Quiet}" FontSize="11"/>
                     </StackPanel>
+                    <Border Background="{StaticResource Edge}" Width="1" Height="24" Margin="19,0,14,0"/>
+                    <Button x:Name="GalleryButton" Click="ToggleGallery" AutomationProperties.Name="图库" Padding="11,6">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                  Data="M0,0 h6 v6 h-6 Z M8,0 h6 v6 h-6 Z M0,8 h6 v6 h-6 Z M8,8 h6 v6 h-6 Z"
+                                  VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBlock x:Name="GalleryLabel" Text="图库"/>
+                        </StackPanel>
+                    </Button>
+                    <Border Background="{StaticResource Edge}" Width="1" Height="24" Margin="14,0"/>
+                    <Button x:Name="MultiButton" Content="多选" Click="ToggleMulti" Padding="10,6"
+                            ToolTip="开启后逐项点击即可勾选或取消。也可按住 Ctrl 点选、Shift 连选。"/>
+                    <Button x:Name="SelectAllButton" Content="全选" Click="SelectAllVisible" Padding="10,6" Margin="5,0,0,0"/>
+                    <Button x:Name="ClearSelectionButton" Content="取消选择" Click="ClearSelectionClick" Padding="10,6" Margin="5,0,0,0"/>
+                    <TextBlock x:Name="SelectionCount" FontWeight="SemiBold" Foreground="{StaticResource Accent}" VerticalAlignment="Center"
+                               Margin="10,0,0,0" AutomationProperties.LiveSetting="Polite" TextTrimming="CharacterEllipsis" MaxWidth="98"/>
                 </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <StackPanel x:Name="FileToolbar" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="OpenButton" AutomationProperties.Name="打开素材文件夹" Content="＋  打开文件夹" Click="ChooseFolder" Margin="0,0,8,0"/>
                     <Button x:Name="ArchiveButton" Content="预览归档" Click="ReviewArchive" Style="{StaticResource Primary}" IsEnabled="False" Margin="0,0,8,0"/>
                     <Button x:Name="LibraryButton" Content="◈  LUT 库" Click="ToggleLibrary" AutomationProperties.Name="打开或收起 LUT 库" Margin="0,0,8,0"/>
@@ -143,9 +159,99 @@
                         </UniformGrid>
                         <TextBlock x:Name="Totals" Margin="6,7,0,0" Text="队列为空" Foreground="{StaticResource Quiet}" TextWrapping="Wrap"/>
                     </StackPanel>
-                    <ListBox Grid.Row="3" x:Name="Queue" PreviewMouseWheel="ScrollStrip" SelectionChanged="SelectRow" AutomationProperties.Name="素材列表"
-                             ScrollViewer.CanContentScroll="True">
+                    <StackPanel x:Name="GalleryTools" Grid.Row="3" Visibility="Collapsed" Margin="3,4">
+                        <Border Height="1" Background="{StaticResource Edge}" Margin="0,2,0,12"/>
+                        <DockPanel>
+                            <TextBlock Text="缩略图大小" Foreground="{StaticResource Quiet}" FontSize="12"/>
+                            <TextBlock x:Name="GallerySizeLabel" HorizontalAlignment="Right" Foreground="{StaticResource Accent}" FontSize="12"/>
+                        </DockPanel>
+                        <Slider x:Name="GallerySize" Minimum="128" Maximum="320" Value="200" TickFrequency="16" SmallChange="16"
+                                LargeChange="32" IsSnapToTickEnabled="True" Margin="0,4,0,14" Style="{StaticResource Scrubber}"
+                                ValueChanged="GallerySizeChanged" AutomationProperties.Name="图库缩略图大小"/>
+                        <Button x:Name="OpenPreviewButton" Content="打开预览" Click="OpenFromGallery" Style="{StaticResource Primary}"/>
+                        <TextBlock Text="双击或按 Enter 预览" Margin="0,12,0,0" FontSize="12" Foreground="{StaticResource Quiet}" TextWrapping="Wrap"/>
+                        <TextBlock Text="Ctrl 点选  ·  Shift 连选" Margin="0,4,0,0" FontSize="12" Foreground="{StaticResource Quiet}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <local:AssetList Grid.Row="3" x:Name="Queue" PreviewMouseWheel="ScrollStrip" SelectionChanged="SelectRow" AutomationProperties.Name="素材列表"
+                             Style="{StaticResource {x:Type ListBox}}" SelectionMode="Extended" IsSynchronizedWithCurrentItem="False"
+                             PreviewMouseLeftButtonDown="QueuePointerDown" ScrollViewer.CanContentScroll="True"
+                             GalleryWidth="{Binding Value, ElementName=GallerySize}">
                         <ListBox.Resources>
+                            <ItemsPanelTemplate x:Key="GalleryItems">
+                                <local:ThumbnailGrid Gallery="True" ClipToBounds="True"
+                                    TileWidth="{Binding GalleryWidth, RelativeSource={RelativeSource AncestorType=local:AssetList}}"
+                                    ImageHeightRatio="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}, FallbackValue=0.666667}"/>
+                            </ItemsPanelTemplate>
+                            <Style x:Key="GalleryItem" TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                                <Setter Property="Padding" Value="5,5,5,2"/>
+                                <Setter Property="AutomationProperties.Name" Value="{Binding Name}"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <Border x:Name="Tile" BorderThickness="2" CornerRadius="10" BorderBrush="Transparent"
+                                                    Padding="{TemplateBinding Padding}" Background="{StaticResource Surface}" Margin="0,2">
+                                                <ContentPresenter/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Tile" Property="Background" Value="#333947"/>
+                                                    <Setter TargetName="Tile" Property="BorderBrush" Value="#566275"/>
+                                                </Trigger>
+                                                <Trigger Property="IsSelected" Value="True">
+                                                    <Setter TargetName="Tile" Property="Background" Value="{StaticResource Selected}"/>
+                                                    <Setter TargetName="Tile" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                                </Trigger>
+                                                <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                                                    <Setter TargetName="Tile" Property="BorderBrush" Value="#F2F7FF"/>
+                                                </DataTrigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                            <DataTemplate x:Key="GalleryCard">
+                                <Grid ToolTip="{Binding Relative}" AutomationProperties.Name="{Binding Name}">
+                                    <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="27"/></Grid.RowDefinitions>
+                                    <Border Background="#0B0C10" CornerRadius="5">
+                                        <Grid>
+                                            <TextBlock Text="{Binding Number}" Foreground="{StaticResource Quiet}" FontSize="13"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            <Image Source="{Binding Thumbnail}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                            <Border Background="#CA0E1118" CornerRadius="4" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="6" Padding="5,2">
+                                                <TextBlock Text="{Binding Format}" Foreground="#E2E9F4" FontSize="10" FontWeight="SemiBold"/>
+                                            </Border>
+                                            <Border x:Name="CheckBadge" Tag="SelectTile" Width="26" Height="26" CornerRadius="13" Margin="5"
+                                                    Background="#A0121620" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="Collapsed"
+                                                    Cursor="Hand" ToolTip="加入或移出选择">
+                                                <Border x:Name="CheckRing" Width="18" Height="18" CornerRadius="9" BorderThickness="1.4" BorderBrush="White">
+                                                    <Path x:Name="CheckTick" Stroke="#102942" StrokeThickness="2" Data="M0,4 L3.4,7.2 10,0"
+                                                          Visibility="Hidden" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Border>
+                                            </Border>
+                                            <Border x:Name="FlagBadge" Background="#D010141C" CornerRadius="4" HorizontalAlignment="Left"
+                                                    VerticalAlignment="Bottom" Padding="6,2" Margin="6">
+                                                <TextBlock Text="{Binding Badge}" Foreground="{Binding BadgeColor}" FontWeight="SemiBold" FontSize="11"/>
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                    <DockPanel Grid.Row="1" VerticalAlignment="Center" Margin="3,0">
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding Stars}" Foreground="#FFD18A" FontSize="12" Margin="5,0,0,0"/>
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" FontSize="12" FontWeight="SemiBold"/>
+                                    </DockPanel>
+                                </Grid>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding Badge}" Value=""><Setter TargetName="FlagBadge" Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                        <Setter TargetName="CheckBadge" Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                        <Setter TargetName="CheckBadge" Property="Visibility" Value="Visible"/>
+                                        <Setter TargetName="CheckRing" Property="Background" Value="{StaticResource Accent}"/>
+                                        <Setter TargetName="CheckRing" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                        <Setter TargetName="CheckTick" Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
                             <ItemsPanelTemplate x:Key="StripItems">
                                 <local:ThumbnailGrid Strip="True" ClipToBounds="True" ImageHeightRatio="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}}"/>
                             </ItemsPanelTemplate>
@@ -217,7 +323,7 @@
                                 </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
-                    </ListBox>
+                    </local:AssetList>
                     <StackPanel x:Name="FlagPanel" Grid.Row="4" Margin="0,10,0,0">
                         <CheckBox x:Name="AutoBox" Content="标记后自动跳到下一条" Click="ChangeAuto" IsChecked="True"/>
                         <TextBlock x:Name="PickTotals" Text="已选 0   ·   已排除 0" Foreground="{StaticResource Quiet}" Margin="0,6,0,0"/>
@@ -277,6 +383,7 @@
                             <TextBlock x:Name="PhotoCaptureText" Foreground="White" FontSize="13" TextWrapping="Wrap"/>
                         </Border>
                         <Grid x:Name="VideoSlot" Visibility="Collapsed"/>
+                        <Grid x:Name="GalleryHost" Margin="9,6,5,7" Visibility="Collapsed"/>
                         <StackPanel x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="510">
                             <TextBlock x:Name="PreviewTitle" Text="打开文件夹，开始选片" FontSize="25" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap"/>
                             <TextBlock x:Name="PreviewHint" Text="拖入素材或文件夹，也可以使用「打开素材文件夹」。" Foreground="{StaticResource Quiet}"
@@ -313,6 +420,8 @@
                             </StackPanel>
                             <Button x:Name="AttachmentButton" Grid.Column="1" Content="附属文件" Click="EditAttachments" HorizontalAlignment="Left"
                                     VerticalAlignment="Center" Margin="8,0,0,0" Padding="9,5" IsEnabled="False"/>
+                            <TextBlock x:Name="BatchCount" Grid.Column="1" Visibility="Collapsed" Margin="10,0,6,0" Foreground="{StaticResource Accent}"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontWeight="SemiBold"/>
                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                 <Button x:Name="UnmarkButton" Content="1 清除" Click="UnmarkClick" Padding="9,5" Margin="0,0,5,0" IsEnabled="False"/>
                                 <Button x:Name="RejectButton" Content="2 排除" Click="RejectClick" Foreground="{StaticResource Reject}"

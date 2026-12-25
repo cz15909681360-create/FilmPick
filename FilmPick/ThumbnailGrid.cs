@@ -21,6 +21,16 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
         set => SetValue(ImageHeightRatioProperty, value);
     }
     public bool Strip { get; set; }
+    public bool Gallery { get; set; }
+    public static readonly DependencyProperty TileWidthProperty = DependencyProperty.Register(
+        nameof(TileWidth), typeof(double), typeof(ThumbnailGrid),
+        new FrameworkPropertyMetadata(200d, FrameworkPropertyMetadataOptions.AffectsMeasure));
+    public double TileWidth
+    {
+        get => (double)GetValue(TileWidthProperty);
+        set => SetValue(TileWidthProperty, value);
+    }
+    public int Columns => columns;
     private double Length => Strip ? viewport.Width : viewport.Height;
     private Rect Card(int index) => Strip
         ? new Rect(index * rowHeight - offset, 0, cardWidth, viewport.Height)
@@ -35,7 +45,7 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
     public void Follow(int from, int to)
     {
         if (from >= FirstVisible && from < VisibleEnd) SetOffset(offset + RowShift(from, to));
-        else SetOffset(to * rowHeight);
+        else SetOffset(to / columns * rowHeight);
         BringIndexIntoView(to);
     }
 
@@ -53,9 +63,16 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
         width = Math.Max(0, width);
         height = Math.Max(0, height);
         var anchor = FirstVisible;
-        var nextColumns = Math.Max(1, (int)((width + Gap) / (MinCardWidth + Gap)));
+        var minimum = Gallery ? Math.Clamp(TileWidth, 128, 320) : MinCardWidth;
+        var nextColumns = Math.Max(1, (int)((width + Gap) / (minimum + Gap)));
         var nextWidth = Math.Max(0, (width - Gap * (nextColumns - 1)) / nextColumns);
         var nextHeight = Math.Max(49, (nextWidth - 10) * .4 * ImageHeightRatio) + CaptionHeight + RowGap;
+        if (Gallery)
+        {
+            // 小目录也保持正常卡片尺寸，避免只剩一列时把缩略图拉到整屏宽。
+            nextWidth = Math.Min(nextWidth, minimum * 1.35);
+            nextHeight = Math.Max(66, (nextWidth - 14) * ImageHeightRatio) + 44 + RowGap;
+        }
         if (Strip)
         {
             nextColumns = 1;
@@ -66,9 +83,9 @@ public sealed class ThumbnailGrid : VirtualizingPanel, IScrollInfo
         {
             offset = anchor / nextColumns * nextHeight;
             columns = nextColumns;
-            cardWidth = nextWidth;
             rowHeight = nextHeight;
         }
+        cardWidth = nextWidth;
         var total = Math.Ceiling((double)count / columns) * rowHeight;
         var nextViewport = new Size(width, height);
         var nextOffset = Math.Clamp(offset, 0, Math.Max(0, total - (Strip ? width : height)));

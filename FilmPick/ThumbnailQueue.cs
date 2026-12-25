@@ -45,7 +45,48 @@ public partial class MainWindow
     private void ShowTextQueue(object sender, RoutedEventArgs args) => ChangeQueuePresentation(false);
     private void ShowThumbnailQueue(object sender, RoutedEventArgs args) => ChangeQueuePresentation(true);
 
-    private bool strip;
+    private bool strip, gallery, galleryWidthChanged;
+    private (Catalog Source, string Path, double Position, bool Proxy, VideoDecodeMode? Decode)? galleryPlayback;
+
+    private void ToggleGallery(object sender, RoutedEventArgs args) => SetGallery(!gallery);
+
+    private void OpenFromGallery(object sender, RoutedEventArgs args)
+    {
+        if (gallery && CurrentRow != null) SetGallery(false, true);
+    }
+
+    private void GallerySizeChanged(object sender, RoutedPropertyChangedEventArgs<double> args)
+    {
+        if (GallerySizeLabel == null) return;
+        GallerySizeLabel.Text = $"{args.NewValue:0} px";
+        galleryWidthChanged = true;
+        ui = ui with { GalleryWidth = args.NewValue };
+    }
+
+    private void SetGallery(bool show, bool open = false)
+    {
+        if (busy || gallery == show) return;
+        if (show && view == Kind.Video && CurrentRow != null && videoReady)
+            galleryPlayback = (catalog, CurrentRow.Relative, position, usingProxy, videoLoad?.Decode);
+        gallery = show;
+        if (show)
+        {
+            lutApplying = false;
+            _ = player?.Stop();
+        }
+        ApplyQueuePresentation();
+        ShowCurrent(open && !MultiSelecting);
+        if (!show) galleryPlayback = null;
+        UpdateControls();
+        var item = CurrentRow;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (show != gallery || CurrentRow != item) return;
+            if (item != null) Queue.ScrollIntoView(item);
+            Queue.Focus();
+            ScheduleThumbnails();
+        });
+    }
 
     private void ScrollStrip(object sender, System.Windows.Input.MouseWheelEventArgs e)
     {
@@ -94,20 +135,21 @@ public partial class MainWindow
 
     private void ChangeQueuePresentation(bool images, bool film = false)
     {
-        if (busy || (thumbnailView == images && strip == film)) return;
+        if (busy || (!gallery && thumbnailView == images && strip == film)) return;
         var grid = FindQueueVisual<ThumbnailGrid>(Queue);
         var scroll = FindQueueVisual<ScrollViewer>(Queue);
         var first = grid?.FirstVisible ?? (int)(scroll?.VerticalOffset ?? 0);
-        var selectedIndex = Queue.SelectedIndex;
+        var selectedIndex = CurrentIndex;
         var anchor = selectedIndex >= 0 ? selectedIndex : first;
         var item = rows.ElementAtOrDefault(anchor);
-        if (item == null) item = Queue.SelectedItem as Row;
+        if (item == null) item = CurrentRow;
         ui = view == Kind.Photo ? ui with { PhotoThumbnails = images, PhotoStrip = film } : ui with { VideoThumbnails = images, VideoStrip = film };
+        if (gallery) { SetGallery(false); SaveUi(); return; }
         ApplyQueuePresentation();
         SaveUi();
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
-            if (thumbnailView != images || strip != film || Queue.SelectedIndex != selectedIndex) return;
+            if (gallery || thumbnailView != images || strip != film || CurrentIndex != selectedIndex) return;
             if (item != null && visibleRows.GetValueOrDefault(item.Relative) is { } current) Queue.ScrollIntoView(current);
             Queue.Focus();
             ScheduleThumbnails();
@@ -118,31 +160,41 @@ public partial class MainWindow
     {
         var images = view == Kind.Photo ? ui.PhotoThumbnails : ui.VideoThumbnails;
         var oldStrip = strip;
-        strip = view == Kind.Photo ? ui.PhotoStrip : ui.VideoStrip;
-        images |= strip;
-        ApplyStripLayout();
-        StripButton.Foreground = (Brush)FindResource(strip ? "Accent" : "Ink");
-        foreach (var choice in new[] { QueueTextButton, QueueGridButton, StripButton })
+        strip = !gallery && (view == Kind.Photo ? ui.PhotoStrip : ui.VideoStrip);
+        images |= strip || gallery;
+        var moveQueue = gallery != (Queue.Parent == GalleryHost);
+        if (moveQueue)
         {
-            bool selected = choice == (strip ? StripButton : images ? QueueGridButton : QueueTextButton);
+            // 四种视图共用同一个选择集合、缩略图调度和滚动面板。
+            ((Grid)Queue.Parent).Children.Remove(Queue);
+            (gallery ? GalleryHost : QueueLayout).Children.Add(Queue);
+        }
+        GalleryHost.Visibility = GalleryTools.Visibility = gallery ? Visibility.Visible : Visibility.Collapsed;
+        CaptureButton.Visibility = gallery ? Visibility.Collapsed : Visibility.Visible;
+        QueueHeading.Text = gallery ? "图库浏览" : "素材队列";
+        GalleryLabel.Text = gallery ? "返回预览" : "图库";
+        GalleryButton.ToolTip = KeyHint(gallery ? "返回预览" : "打开图库", WorkAction.Gallery);
+        AutomationProperties.SetName(GalleryButton, GalleryLabel.Text);
+        AutomationProperties.SetName(Queue, gallery ? "素材图库" : "素材列表");
+        ApplyStripLayout();
+        foreach (var choice in new[] { QueueTextButton, QueueGridButton, StripButton, GalleryButton })
+        {
+            bool selected = choice == (gallery ? GalleryButton : strip ? StripButton : images ? QueueGridButton : QueueTextButton);
+            choice.Foreground = (Brush)FindResource(selected ? "Accent" : "Ink");
             choice.Background = (Brush)FindResource(selected ? "Selected" : "Panel");
             choice.BorderBrush = (Brush)FindResource(selected ? "Accent" : "Panel");
+            AutomationProperties.SetHelpText(choice, selected ? "当前视图" : "");
         }
         Queue.Tag = view == Kind.Photo ? 2d / 3 : 9d / 16;
-        QueueTextButton.Foreground = (Brush)FindResource(images ? "Ink" : "Accent");
-        QueueGridButton.Foreground = (Brush)FindResource(images && !strip ? "Accent" : "Ink");
-        AutomationProperties.SetHelpText(QueueTextButton, images ? "" : "当前视图");
-        AutomationProperties.SetHelpText(QueueGridButton, images && !strip ? "当前视图" : "");
-        AutomationProperties.SetHelpText(StripButton, strip ? "当前视图" : "");
-        if (thumbnailView == images && strip == oldStrip) return;
+        if (!moveQueue && thumbnailView == images && strip == oldStrip) return;
         thumbnailView = images;
         var wasBuilding = building;
         building = true;
         try
         {
-            Queue.ItemTemplate = images ? (DataTemplate)Queue.Resources[strip ? "StripCard" : "ThumbnailCard"] : queueTextTemplate;
-            Queue.ItemsPanel = images ? (ItemsPanelTemplate)Queue.Resources[strip ? "StripItems" : "ThumbnailGridItems"] : queueTextPanel;
-            Queue.ItemContainerStyle = images ? (Style)Queue.Resources["ThumbnailItem"] : null;
+            Queue.ItemTemplate = images ? (DataTemplate)Queue.Resources[gallery ? "GalleryCard" : strip ? "StripCard" : "ThumbnailCard"] : queueTextTemplate;
+            Queue.ItemsPanel = images ? (ItemsPanelTemplate)Queue.Resources[gallery ? "GalleryItems" : strip ? "StripItems" : "ThumbnailGridItems"] : queueTextPanel;
+            Queue.ItemContainerStyle = images ? (Style)Queue.Resources[gallery ? "GalleryItem" : "ThumbnailItem"] : null;
             Queue.SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty,
                 strip ? ScrollBarVisibility.Disabled : images ? ScrollBarVisibility.Visible : ScrollBarVisibility.Auto);
             Queue.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, strip ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled);
@@ -224,7 +276,7 @@ public partial class MainWindow
             next.TryAdd(key, row);
         }
 
-        if (Queue.SelectedIndex >= grid.FirstVisible && Queue.SelectedIndex < grid.VisibleEnd) Add(Queue.SelectedIndex);
+        if (CurrentIndex >= grid.FirstVisible && CurrentIndex < grid.VisibleEnd) Add(CurrentIndex);
         for (var index = Math.Max(0, grid.FirstVisible); index < Math.Min(rows.Count, grid.BufferedEnd); index++) Add(index);
         foreach (var (key, row) in thumbnailTargets)
             if (!ReferenceEquals(next.GetValueOrDefault(key), row))

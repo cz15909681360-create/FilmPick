@@ -47,30 +47,42 @@ public partial class MainWindow
         }
     }
 
-    private bool QueueGrade(string path, GradeChange change)
+    private bool QueueGrades(IEnumerable<(string Path, GradeChange Change)> edits)
     {
-        if (!gradeAvailable || store == null) { Status("标准分级记录无法保存。"); return false; }
-        if (gradeOutbox.Entries.TryGetValue(path, out var previous) && PendingFor(path) == null)
+        var updates = new List<(string Path, PendingGrade? Previous, PendingGrade Next, string? Error)>();
+        foreach (var (path, change) in edits)
         {
-            Status("有一条分级待写记录对应旧文件。请先处理待写记录。");
-            return false;
+            if (!UsesStandardGrades(path)) continue;
+            if (!gradeAvailable || store == null) { Status("标准分级记录无法保存。"); return false; }
+            if (gradeOutbox.Entries.TryGetValue(path, out var previous) && PendingFor(path) == null)
+            {
+                Status($"待写分级对应旧文件，本次修改未提交 · {path}");
+                return false;
+            }
+            GradePlan? plan = previous?.Plan;
+            string? failure = null;
+            if (plan == null)
+            {
+                try { plan = GradeWriter.Plan(catalog, path, owners); }
+                catch (Exception error) { failure = error.Message; }
+            }
+            var next = new PendingGrade(previous?.Change.Merge(change) ?? change,
+                previous?.Anchor ?? catalog.Files[path].Stamp, plan, previous?.Transaction);
+            updates.Add((path, previous, next, failure));
         }
-        GradePlan? plan = previous?.Plan;
-        if (plan == null)
-        {
-            try { plan = GradeWriter.Plan(catalog, path, owners); }
-            catch (Exception error) { gradeFailures[path] = error.Message; }
-        }
-        var next = new PendingGrade(previous?.Change.Merge(change) ?? change,
-            previous?.Anchor ?? catalog.Files[path].Stamp, plan, previous?.Transaction);
-        gradeOutbox.Entries[path] = next;
+        if (updates.Count == 0) return true;
+        // 一次操作先完整保存待写记录，再交给原有的逐组校验与恢复流程。
+        foreach (var update in updates) gradeOutbox.Entries[update.Path] = update.Next;
         if (!SaveGrades())
         {
-            if (previous == null) gradeOutbox.Entries.Remove(path);
-            else gradeOutbox.Entries[path] = previous;
+            foreach (var update in updates)
+                if (update.Previous == null) gradeOutbox.Entries.Remove(update.Path);
+                else gradeOutbox.Entries[update.Path] = update.Previous;
             return false;
         }
-        if (plan != null) gradeFailures.Remove(path);
+        foreach (var update in updates)
+            if (update.Error != null) gradeFailures[update.Path] = update.Error;
+            else gradeFailures.Remove(update.Path);
         StartGradeWrites();
         return true;
     }
@@ -160,8 +172,9 @@ public partial class MainWindow
 
     private void RebindSessionStamp(string relative, Stamp before, Stamp current)
     {
-        foreach (var entry in markHistory)
-            if (Paths.Comparer.Equals(entry.Relative, relative) && entry.Identity == before) entry.Identity = current;
+        foreach (var batch in markHistory)
+            foreach (var entry in batch)
+                if (Paths.Comparer.Equals(entry.Relative, relative) && entry.Identity == before) entry.Identity = current;
         RebindSaved(session, relative, before, current);
     }
 

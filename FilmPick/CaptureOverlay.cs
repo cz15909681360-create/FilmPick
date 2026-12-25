@@ -28,7 +28,7 @@ public partial class MainWindow
 
     private void UpdateCaptureOverlay()
     {
-        if (!browse.ShowCapture || Queue.SelectedItem is not Row row ||
+        if (gallery || !browse.ShowCapture || CurrentRow is not Row row ||
             (view == Kind.Photo ? Photo.Source == null : !videoReady))
         {
             ResetCaptureOverlay();

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <StartupObject>FilmPick.MainWindow</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../FilmPick/*.cs" Link="%(Filename)%(Extension)"/>
+    <ApplicationDefinition Include="../FilmPick/App.xaml" Link="App.xaml"/>
+    <Page Include="../FilmPick/MainWindow.xaml" Link="MainWindow.xaml"/>
+    <Resource Include="../FilmPick/FilmPick.ico" Link="FilmPick.ico"/>
+    <Content Condition="'$(FilmPickSupport)' != ''" Include="$(FilmPickSupport)/**/*"
+             Link="%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
+  </ItemGroup>
+</Project>

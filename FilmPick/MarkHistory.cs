@@ -1,5 +1,4 @@
 using System.IO;
-using System.Windows.Controls;
 
 namespace FilmPick;
 
@@ -9,33 +8,54 @@ public partial class MainWindow
     {
         public Stamp Identity { get; set; } = Original;
     }
-    private readonly Stack<MarkEdit> markHistory = new();
+    private readonly Stack<MarkEdit[]> markHistory = new();
 
     private readonly Dictionary<string, Task<Mark?>> markBaselines = new(Paths.Comparer);
     private bool undoingMark;
 
-    private Task<Mark?> PreviousMark(string relative, Mark displayed)
+    private MarkEdit[] PreviousMarks(string[] targets, Mark applied)
     {
-        if (!UsesStandardGrades(relative) || PendingFor(relative)?.Change.Flag != null ||
-            publishedGrades.GetValueOrDefault(relative)?.Flag != null ||
-            capture.GetValueOrDefault(relative)?.Metadata is { Failed: false })
-            return Task.FromResult<Mark?>(displayed);
-
-        if (markBaselines.TryGetValue(relative, out var baseline)) return baseline;
-        var asset = CaptureAssetFor(root!, catalog, catalog.Files, attached, relative);
-        return markBaselines[relative] = Task.Run<Mark?>(async () =>
+        var edits = new List<MarkEdit>();
+        var missing = new Dictionary<string, (CaptureAsset Asset, Mark Displayed, TaskCompletionSource<Mark?> Source)>(Paths.Comparer);
+        foreach (var path in targets)
         {
-            try
+            var displayed = GetMark(path);
+            Task<Mark?> previous;
+            if (!UsesStandardGrades(path) || PendingFor(path)?.Change.Flag != null ||
+                publishedGrades.GetValueOrDefault(path)?.Flag != null ||
+                capture.GetValueOrDefault(path)?.Metadata is { Failed: false })
             {
-                CaptureMetadata? metadata = null;
-                await new CaptureIndex().Read([asset], batch => metadata = batch.Single().Value.Metadata, CancellationToken.None);
-                return metadata is { Failed: false } ? metadata.Flag ?? displayed : null;
+                if (displayed == applied) continue;
+                previous = Task.FromResult<Mark?>(displayed);
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
+            else if (markBaselines.TryGetValue(path, out var baseline)) previous = baseline;
+            else
             {
-                return null;
+                var source = new TaskCompletionSource<Mark?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                missing[path] = (CaptureAssetFor(root!, catalog, catalog.Files, attached, path), displayed, source);
+                previous = markBaselines[path] = source.Task;
             }
-        });
+            edits.Add(new(path, previous, applied, catalog.Files[path].Stamp));
+        }
+        // 索引尚未完成时共用一个读取进程，避免全选数千张照片时逐张启动工具。
+        if (missing.Count != 0)
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await new CaptureIndex().Read(missing.Values.Select(item => item.Asset).ToArray(), batch =>
+                    {
+                        foreach (var (path, capture) in batch)
+                        {
+                            var item = missing[path];
+                            item.Source.TrySetResult(capture.Metadata.Failed ? null : capture.Metadata.Flag ?? item.Displayed);
+                        }
+                    }, CancellationToken.None);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException) { }
+                finally { foreach (var item in missing.Values) item.Source.TrySetResult(null); }
+            });
+        return edits.ToArray();
     }
 
     private async void UndoMark()
@@ -45,32 +65,42 @@ public partial class MainWindow
         undoingMark = true;
         try
         {
-            while (markHistory.TryPeek(out var entry))
+            while (markHistory.TryPeek(out var batch))
             {
-                var previous = await entry.Previous;
-                if (PendingFor(entry.Relative) != null) await gradeTask;
-                if (busy || current != catalog || !markHistory.TryPeek(out var latest) || !ReferenceEquals(latest, entry)) return;
-                var relative = entry.Relative;
-                var anchor = entry.Identity;
-                if (!catalog.Main.ContainsKey(relative) ||
-                    catalog.Files[relative].Stamp != anchor ||
-                    NativeFiles.Inspect(Paths.Below(root, relative)) != anchor)
+                var directory = root;
+                await Task.WhenAll(batch.Select(entry => entry.Previous));
+                if (batch.Any(entry => PendingFor(entry.Relative) != null)) await gradeTask;
+                if (busy || current != catalog || !markHistory.TryPeek(out var latest) || latest != batch) return;
+                var verified = await Task.Run(() =>
                 {
-                    markHistory.Pop();
-                    Status("素材已变化，无法恢复旗标：" + Path.GetFileName(relative));
-                    return;
-                }
-                if (previous == null)
+                    var found = new Dictionary<string, Stamp?>(Paths.Comparer);
+                    foreach (var entry in batch)
+                    {
+                        try { found[entry.Relative] = NativeFiles.Inspect(Paths.Below(directory, entry.Relative), current.Volume); }
+                        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+                        { found[entry.Relative] = null; }
+                    }
+                    return found;
+                });
+                if (busy || current != catalog || !markHistory.TryPeek(out latest) || latest != batch) return;
+                var restore = new List<(string Path, Mark Value)>();
+                var skipped = 0;
+                foreach (var entry in batch)
                 {
-                    markHistory.Pop();
-                    Status("无法读取改动前的旗标：" + Path.GetFileName(relative));
-                    return;
+                    if (entry.Previous.Result is not { } previous || !current.Main.ContainsKey(entry.Relative) ||
+                        current.Files[entry.Relative].Stamp != entry.Identity || verified[entry.Relative] != entry.Identity)
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    if (previous != entry.Applied) restore.Add((entry.Relative, previous));
                 }
-                if (previous == entry.Applied) { markHistory.Pop(); continue; }
-                if (!ApplyMark(relative, previous.Value)) return;
+                if (restore.Count > 0 && !ApplyMarks(restore.ToArray())) return;
                 markHistory.Pop();
-                RefreshQueue(restore: relative);
-                Status("已撤销旗标 · " + Path.GetFileName(relative));
+                if (restore.Count == 0 && skipped == 0) continue;
+                if (restore.Count != 0) RefreshQueue(restore: batch.Length == 1 ? restore[0].Path : null);
+                Status(skipped > 0 ? $"已撤销 {restore.Count} 项旗标，跳过 {skipped} 项已变化或无法核对的素材。" :
+                    batch.Length == 1 ? "已撤销旗标 · " + Path.GetFileName(batch[0].Relative) : $"已撤销 {restore.Count} 项旗标");
                 return;
             }
             Status("没有可撤销的旗标操作。");

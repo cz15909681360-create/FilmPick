@@ -11,7 +11,8 @@ namespace FilmPick;
 enum WorkAction
 {
     Previous, Next, StepBack, StepForward, HoldBack, HoldForward, JumpBack, JumpForward,
-    Clear, Reject, Pick, Undo, Stars0, Stars1, Stars2, Stars3, Stars4, Stars5, Capture, Lut, Proxy, Play, Mute, Speed
+    Clear, Reject, Pick, Undo, Stars0, Stars1, Stars2, Stars3, Stars4, Stars5, Capture, Lut, Proxy, Play, Mute, Speed,
+    SelectAll, Deselect, Gallery
 }
 
 enum KeyTrigger { Press, Tap, Hold }
@@ -37,7 +38,8 @@ record WorkKey(Key Key, ModifierKeys Modifiers = ModifierKeys.None)
 record WorkBinding(WorkAction Action, string Label, KeyTrigger Trigger, WorkKey[] Defaults, bool VideoOnly = false);
 
 record UiPreferences(double QueueWidth = 230, double LibraryWidth = 294, double BottomExtra = 0, double Speed = 3,
-    Dictionary<WorkAction, WorkKey[]>? Keys = null, bool PhotoThumbnails = false, bool VideoThumbnails = false, bool AutoPlay = true, bool NextOnEnd = false, bool PhotoStrip = false, bool VideoStrip = false, double StripHeight = 190)
+    Dictionary<WorkAction, WorkKey[]>? Keys = null, bool PhotoThumbnails = false, bool VideoThumbnails = false, bool AutoPlay = true, bool NextOnEnd = false, bool PhotoStrip = false, bool VideoStrip = false, double StripHeight = 190,
+    double GalleryWidth = 200)
 {
     public UiPreferences() : this(230, 294, 0, 3, null) { }
 }
@@ -66,7 +68,10 @@ public partial class MainWindow
         KeyFor(WorkAction.Proxy, "切换代理", Key.V, video: true),
         KeyFor(WorkAction.Play, "播放或暂停", Key.Space, video: true),
         KeyFor(WorkAction.Mute, "切换静音", Key.M, video: true),
-        new(WorkAction.Speed, "切换持续倍速", KeyTrigger.Press, [], true)
+        new(WorkAction.Speed, "切换持续倍速", KeyTrigger.Press, [], true),
+        KeyFor(WorkAction.SelectAll, "全选当前结果", Key.A, modifiers: ModifierKeys.Control),
+        KeyFor(WorkAction.Deselect, "取消选择", Key.D, modifiers: ModifierKeys.Control),
+        KeyFor(WorkAction.Gallery, "图库与预览切换", Key.G)
     ];
 
     private UiPreferences ui = new();
@@ -132,9 +137,12 @@ public partial class MainWindow
                 double.IsFinite(saved.LibraryWidth) && saved.LibraryWidth >= 230 ? saved.LibraryWidth : 294,
                 double.IsFinite(saved.BottomExtra) && saved.BottomExtra >= 0 ? saved.BottomExtra : 0,
                 Speeds.Contains(saved.Speed) ? saved.Speed : 3,
-                MigrateKeys(saved.Keys), saved.PhotoThumbnails, saved.VideoThumbnails, saved.AutoPlay, saved.NextOnEnd, saved.PhotoStrip, saved.VideoStrip, Math.Clamp(saved.StripHeight, 158, 340));
+                MigrateKeys(saved.Keys), saved.PhotoThumbnails, saved.VideoThumbnails, saved.AutoPlay, saved.NextOnEnd, saved.PhotoStrip, saved.VideoStrip, Math.Clamp(saved.StripHeight, 158, 340),
+                saved.GalleryWidth is >= 128 and <= 320 ? saved.GalleryWidth : 200);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
+        GallerySize.Value = ui.GalleryWidth;
+        galleryWidthChanged = false;
         holdTimer = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(350) };
         holdTimer.Tick += (_, _) =>
         {
@@ -148,7 +156,7 @@ public partial class MainWindow
         {
             var narrow = Viewport.ActualWidth < 620;
             OptionsButton.Content = narrow ? "更多 ⋯" : "播放选项 ▾";
-            ReloadButton.Visibility = narrow && view == Kind.Video && Queue.SelectedItem != null ? Visibility.Collapsed : Visibility.Visible;
+            ReloadButton.Visibility = !gallery && narrow && view == Kind.Video && CurrentRow != null ? Visibility.Collapsed : Visibility.Visible;
             SpeedMenuButton.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
             LutToggle.MaxWidth = narrow ? 125 : 210;
             Grid.SetColumnSpan(PreviewIdentity, narrow ? 2 : 1);
@@ -182,6 +190,7 @@ public partial class MainWindow
     private void ApplyWorkspaceWidths()
     {
         var libraryOpen = LibraryPanel.Visibility == Visibility.Visible;
+        SelectionCount.Visibility = Workspace.ActualWidth < 1100 ? Visibility.Collapsed : Visibility.Visible;
         var available = (Workspace.ActualWidth > 0 ? Workspace.ActualWidth : Width - 28) - 422 - (libraryOpen ? 24 : 12);
         var queue = strip ? 0 : Math.Clamp(ui.QueueWidth, 180, Math.Max(180, available - (libraryOpen ? 230 : 0)));
         QueueColumn.MinWidth = strip ? 0 : 180;
@@ -202,7 +211,7 @@ public partial class MainWindow
 
     private void UpdateBottomLayout()
     {
-        var showVideo = view == Kind.Video && Queue.SelectedItem is Row;
+        var showVideo = !gallery && view == Kind.Video && CurrentRow is Row;
         VideoControls.Visibility = showVideo ? Visibility.Visible : Visibility.Collapsed;
         var baseline = showVideo ? 90 : 52;
         BottomRow.MinHeight = baseline;
@@ -231,7 +240,9 @@ public partial class MainWindow
         reset.Click += (_, _) =>
         {
             ui = ui with { QueueWidth = 230, LibraryWidth = 294, BottomExtra = 0, PhotoStrip = false, VideoStrip = false, StripHeight = 190 };
-            ApplyQueuePresentation();
+            GallerySize.Value = 200;
+            if (gallery) SetGallery(false);
+            else ApplyQueuePresentation();
             ApplyWorkspaceWidths();
             UpdateBottomLayout();
             SaveUi();
@@ -341,6 +352,7 @@ public partial class MainWindow
             .ToDictionary(binding => binding.Action, binding => map[binding.Action]) };
         SaveUi();
         RefreshBrowseWidgets();
+        UpdateShortcutHints();
         UpdateControls();
     }
 
@@ -352,6 +364,9 @@ public partial class MainWindow
 
     private void UpdateShortcutHints()
     {
+        GalleryButton.ToolTip = KeyHint(gallery ? "返回预览" : "打开图库", WorkAction.Gallery);
+        SelectAllButton.ToolTip = KeyHint("全选当前筛选结果", WorkAction.SelectAll);
+        ClearSelectionButton.ToolTip = KeyHint("取消素材选择，保留旗标和星级", WorkAction.Deselect);
         PreviousButton.ToolTip = KeyHint("上一条", WorkAction.Previous);
         NextButton.ToolTip = KeyHint("下一条", WorkAction.Next);
         UnmarkButton.Content = KeyHint("清除", WorkAction.Clear).Split(" / ")[0];
@@ -422,7 +437,8 @@ public partial class MainWindow
             if (current.Key == key) { args.Handled = true; return; }
             CancelTransportInput();
         }
-        var matches = WorkBindings.Where(binding => (!binding.VideoOnly || view == Kind.Video) &&
+        if (SelectionKey(key, args.IsRepeat)) { args.Handled = true; return; }
+        var matches = WorkBindings.Where(binding => (!binding.VideoOnly || (view == Kind.Video && !gallery)) &&
             KeysFor(binding, ui.Keys).Contains(key)).ToArray();
         if (matches.Length == 0) return;
         args.Handled = true;
@@ -458,6 +474,9 @@ public partial class MainWindow
     {
         switch (action)
         {
+            case WorkAction.SelectAll: SelectVisible(); break;
+            case WorkAction.Deselect: DeselectAssets(); break;
+            case WorkAction.Gallery: SetGallery(!gallery); break;
             case WorkAction.Previous: MoveCursor(-1); break;
             case WorkAction.Next: MoveCursor(1); break;
             case WorkAction.Clear: SetMark(Mark.None); break;

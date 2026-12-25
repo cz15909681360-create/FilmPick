@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <PlatformTarget>x64</PlatformTarget>
     <AssemblyName>FilmPick</AssemblyName>
-    <Version>2.0.1</Version>
+    <Version>2.1.0</Version>
     <ApplicationIcon>FilmPick.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>

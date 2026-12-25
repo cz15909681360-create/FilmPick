@@ -81,7 +81,8 @@ public partial class MainWindow
         var needsScan = files.Any(path => !catalog.Files.ContainsKey(Path.GetRelativePath(current, path)));
         if (needsScan) await gradeTask;
         var next = needsScan ? await Task.Run(() => Catalog.Scan(current, session.Recursive)) : catalog;
-        var target = ResolveDroppedAsset(current, next, session, files);
+        var dropped = ResolveDroppedAssets(current, next, session, files);
+        var target = dropped.FirstOrDefault();
         if (target == null) { ReportUnresolvedDrop(); return; }
         if (needsScan)
         {
@@ -95,44 +96,55 @@ public partial class MainWindow
         }
 
         var kind = catalog.Main[target];
-        var cleared = RevealDroppedAsset(target, kind);
+        var sameKind = dropped.Where(path => catalog.Main[path] == kind).ToArray();
+        var cleared = sameKind.SelectMany(path => RevealDroppedAsset(path, kind)).Distinct().ToList();
         if (!needsScan && view == kind && cleared.Count == 0 && visibleRows.TryGetValue(target, out var row))
         {
-            if (Queue.SelectedItem != row)
-            {
-                Queue.SelectedItem = row;
-                ShowCurrent(true);
-            }
+            additiveSelection = false;
+            SelectOnly(row, sameKind.Length == 1);
             Queue.ScrollIntoView(row);
         }
         else if (needsScan || view != kind)
         {
-            playDropped = kind == Kind.Video;
+            playDropped = kind == Kind.Video && sameKind.Length == 1;
             BuildQueue(kind, target);
         }
         else
         {
             RefreshBrowseWidgets();
-            playDropped = kind == Kind.Video;
+            playDropped = kind == Kind.Video && sameKind.Length == 1;
             RefreshQueue(resetPreview: true, restore: target);
         }
-        var name = Path.GetFileName(target);
-        Status(cleared.Count == 0 ? $"已定位 {name}" : $"已定位 {name} · 已清除{string.Join("、", cleared)}条件");
+        var summary = SelectDroppedAssets(dropped);
+        Status(cleared.Count == 0 ? summary : $"{summary} · 已清除{string.Join("、", cleared)}条件");
     }
 
-    private static string? ResolveDroppedAsset(string folder, Catalog source, Session saved, string[] paths)
+    private string SelectDroppedAssets(string[] dropped)
     {
+        var group = dropped.Where(visibleRows.ContainsKey).Select(path => visibleRows[path]).ToArray();
+        if (group.Length > 1)
+        {
+            rangeAnchor = group[0];
+            SelectAssets(group, group[0]);
+        }
+        var summary = group.Length > 1 ? $"已勾选 {group.Length} 组素材" : $"已定位 {Path.GetFileName(dropped[0])}";
+        return dropped.Length == group.Length ? summary : $"{summary} · 另有 {dropped.Length - group.Length} 组不在当前视图";
+    }
+
+    private static string[] ResolveDroppedAssets(string folder, Catalog source, Session saved, string[] paths)
+    {
+        var groups = new List<string>();
         foreach (var path in paths)
         {
             var relative = Path.GetRelativePath(folder, path);
-            if (source.Main.ContainsKey(relative)) return source.GroupOf(relative);
-            if (source.Automatic.TryGetValue(relative, out var owner)) return owner;
-            if (saved.Links.TryGetValue(relative, out var link) && source.Main.ContainsKey(link.Owner) &&
+            if (source.Main.ContainsKey(relative)) groups.Add(source.GroupOf(relative));
+            else if (source.Automatic.TryGetValue(relative, out var owner)) groups.Add(source.GroupOf(owner));
+            else if (saved.Links.TryGetValue(relative, out var link) && source.Main.ContainsKey(link.Owner) &&
                 source.Files[link.Owner].Stamp == link.OwnerStamp &&
                 source.Files.GetValueOrDefault(relative)?.Stamp == link.AttachmentStamp)
-                return source.GroupOf(link.Owner);
+                groups.Add(source.GroupOf(link.Owner));
         }
-        return null;
+        return groups.Distinct(Paths.Comparer).ToArray();
     }
 
     private static IReadOnlyList<string> RemoveBlockingFilters(ref BrowseFilter filter, BrowseItem target)

@@ -21,7 +21,7 @@ public partial class MainWindow
         photoLayoutTimer.Tick += (_, _) =>
         {
             photoLayoutTimer.Stop();
-            if (busy || view != Kind.Photo || Queue.SelectedItem is not Row row) return;
+            if (busy || gallery || view != Kind.Photo || CurrentRow is not Row row) return;
             var box = CurrentPhotoBox();
             if (box == photoBox) return;
             StartPhotoPreview(row);
@@ -32,7 +32,7 @@ public partial class MainWindow
 
     private void QueuePhotoLayout()
     {
-        if (busy || view != Kind.Photo || Queue.SelectedItem == null) return;
+        if (busy || gallery || view != Kind.Photo || CurrentRow == null) return;
         photoLayoutTimer.Stop();
         photoLayoutTimer.Start();
     }
@@ -79,7 +79,7 @@ public partial class MainWindow
             return (primary, catalog.RawCompanions.TryGetValue(item.Relative, out var raw)
                 ? new PhotoFile(Paths.Below(folder, raw), catalog.Files[raw].Stamp) : null);
         }
-        var candidates = PreviewBox.Neighbors(Queue.SelectedIndex, rows.Count, photoDirection).Select(index => Files(rows[index])).ToArray();
+        var candidates = PreviewBox.Neighbors(CurrentIndex, rows.Count, photoDirection).Select(index => Files(rows[index])).ToArray();
         plannedNeighbors = candidates.Length;
         var (selected, fallback) = Files(row);
         photos.Prioritize(selected, candidates.SelectMany(candidate => candidate.Raw is { } raw ? new[] { candidate.Main, raw } : [candidate.Main]),

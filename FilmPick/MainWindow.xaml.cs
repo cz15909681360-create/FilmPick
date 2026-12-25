@@ -121,7 +121,8 @@ public partial class MainWindow : Window
                             RebindSaved(nextSession, output.Target.Relative, before, found.Stamp);
         nextCatalog.Reconcile(nextSession);
         if (nextCatalog.Volume != volume || MediaVolume.Read(nextRoot) != volume) throw new IOException("磁盘已更换，请重新打开素材目录。");
-        var target = droppedFiles == null ? null : ResolveDroppedAsset(nextRoot, nextCatalog, nextSession, droppedFiles);
+        var dropped = droppedFiles == null ? [] : ResolveDroppedAssets(nextRoot, nextCatalog, nextSession, droppedFiles);
+        var target = dropped.FirstOrDefault();
         if (droppedFiles != null && target == null) { ReportUnresolvedDrop(); return; }
         await StopVideo();
         if (!Paths.Comparer.Equals(root, nextRoot))
@@ -134,6 +135,7 @@ public partial class MainWindow : Window
             player?.SetLut(++lutRevision, null);
         }
         root = nextRoot;
+        galleryPlayback = null;
         RefreshThumbnailLook();
         markHistory.Clear();
         markBaselines.Clear();
@@ -152,11 +154,11 @@ public partial class MainWindow : Window
         FolderLabel.ToolTip = root;
         ResetBrowseFilters();
         StartCaptureIndex();
-        playDropped = target != null && catalog.Main[target] == Kind.Video;
+        playDropped = target != null && catalog.Main[target] == Kind.Video && dropped.Count(path => catalog.Main[path] == Kind.Video) == 1;
         BuildQueue(target != null ? catalog.Main[target] : session.View ??
             (catalog.Ordered.Any(item => catalog.Main[item] == Kind.Photo) ? Kind.Photo : Kind.Video), target);
         StartGradeWrites();
-        Status(ScanSummary());
+        Status(target == null ? ScanSummary() : $"{SelectDroppedAssets(dropped)} · {ScanSummary()}");
         if (legacyWarning.Length != 0)
             DetailDialog.Show(this, "旧版移动记录", "本版本不会恢复旧移动。请先自行核对以下位置；该目录暂不接受复制归档。", legacyWarning);
     }
@@ -203,13 +205,6 @@ public partial class MainWindow : Window
     private void VideoMode(object sender, RoutedEventArgs args) { if (!busy && view != Kind.Video) BuildQueue(Kind.Video); }
     private void ChangeAuto(object sender, RoutedEventArgs args) { session.AutoAdvance = AutoBox.IsChecked == true; QueueSave(); }
 
-    private void SelectRow(object sender, SelectionChangedEventArgs args)
-    {
-        if (building || busy) return;
-        ShowCurrent(true);
-        UpdateControls();
-    }
-
     private void ShowCurrent(bool navigate = false)
     {
         originalFrame = null;
@@ -225,7 +220,16 @@ public partial class MainWindow : Window
         seekTimer.Stop();
         usingProxy = false;
         proxy = null;
-        if (Queue.SelectedItem is not Row row || root is null)
+        if (gallery && rows.Count > 0)
+        {
+            Photo.Source = null;
+            VideoSlot.Visibility = Empty.Visibility = Visibility.Collapsed;
+            playDropped = false;
+            ResetTimeline();
+            if (CurrentRow != null) RememberPosition(CurrentRow);
+            return;
+        }
+        if (CurrentRow is not Row row || root is null)
         {
             Photo.Source = null;
             VideoSlot.Visibility = Visibility.Collapsed;
@@ -233,6 +237,12 @@ public partial class MainWindow : Window
             MediaName.Text = "预览";
             MediaName.ToolTip = null;
             MediaInfo.Text = view == Kind.Photo ? "照片" : "视频";
+            if (rows.Count != 0)
+            {
+                EmptyState("未选择素材", "点击素材预览，或使用「全选」选择当前结果。");
+                ResetTimeline();
+                return;
+            }
             EmptyState(root == null ? "打开文件夹，开始选片" : modeItems.Length == 0 ? "这个队列里没有素材" : "没有匹配的素材",
                 root == null ? "拖入素材或文件夹，也可以使用「打开素材文件夹」。" : modeItems.Length == 0 ?
                     "切换照片／视频，或勾选包含子文件夹。" : "可调整筛选条件，或在筛选菜单中清除筛选。");
@@ -251,13 +261,7 @@ public partial class MainWindow : Window
             ResetTimeline();
             return;
         }
-        var prior = view == Kind.Photo ? session.PhotoPosition : session.VideoPosition;
-        if (!Paths.Comparer.Equals(prior, row.Relative))
-        {
-            if (view == Kind.Photo) session.PhotoPosition = row.Relative;
-            else session.VideoPosition = row.Relative;
-            QueueSave();
-        }
+        RememberPosition(row);
         MediaName.Text = row.Name;
         MediaName.ToolTip = row.Relative;
         MediaInfo.Text = row.Relative;
@@ -269,7 +273,7 @@ public partial class MainWindow : Window
             VideoSlot.Visibility = Visibility.Collapsed;
             Photo.Source = null;
             EmptyState("正在读取照片…", "");
-            var index = Queue.SelectedIndex;
+            var index = CurrentIndex;
             if (lastPhotoIndex >= 0 && index != lastPhotoIndex) photoDirection = Math.Sign(index - lastPhotoIndex);
             lastPhotoIndex = index;
             StartPhotoPreview(row);
@@ -278,9 +282,23 @@ public partial class MainWindow : Window
         {
             var proxies = attached[row.Relative].Where(file => Path.GetExtension(file).Equals(".lrf", StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
             proxy = proxies.Length == 1 ? proxies[0] : null;
-            StartSelection(row.Relative, navigate || playDropped);
+            if (galleryPlayback is { } previous && previous.Source == catalog && Paths.Comparer.Equals(previous.Path, row.Relative))
+            {
+                usingProxy = previous.Proxy && proxy != null;
+                LoadVideo(usingProxy ? proxy! : row.Relative, previous.Position, previous.Decode, navigate && ui.AutoPlay);
+            }
+            else StartSelection(row.Relative, navigate || playDropped);
             playDropped = false;
         }
+    }
+
+    private void RememberPosition(Row row)
+    {
+        var prior = view == Kind.Photo ? session.PhotoPosition : session.VideoPosition;
+        if (Paths.Comparer.Equals(prior, row.Relative)) return;
+        if (view == Kind.Photo) session.PhotoPosition = row.Relative;
+        else session.VideoPosition = row.Relative;
+        QueueSave();
     }
 
     private async void LoadVideo(string relative, double start, VideoDecodeMode? requested = null, bool resume = false, long playAfter = 0)
@@ -370,7 +388,7 @@ public partial class MainWindow : Window
                 LoadVideo(initial.Relative, initial.Start, VideoDecodeMode.Software, initial.Resume);
                 return;
             }
-            if (usingProxy && Queue.SelectedItem is Row row)
+            if (usingProxy && CurrentRow is Row row)
             {
                 usingProxy = false;
                 proxy = null;
@@ -413,7 +431,7 @@ public partial class MainWindow : Window
     private void Progress(long id, double at, bool paused, bool muted, bool ended)
     {
         if (id != ticket || !videoReady || view != Kind.Video || busy) return;
-        if (ended && ui.NextOnEnd && IsActive && Queue.SelectedIndex + 1 < rows.Count) { MoveCursor(1); return; }
+        if (ended && ui.NextOnEnd && IsActive && !MultiSelecting && CurrentIndex + 1 < rows.Count) { MoveCursor(1); return; }
         position = at;
         videoPaused = paused;
         UpdateCaptureOverlay();
@@ -471,7 +489,7 @@ public partial class MainWindow : Window
         (videoReady ? lastDecoder != "no" : frameError != null);
     private void ToggleProxy()
     {
-        if (busy || view != Kind.Video || proxy == null || Queue.SelectedItem is not Row row) return;
+        if (busy || view != Kind.Video || proxy == null || CurrentRow is not Row row) return;
         usingProxy = !usingProxy;
         frameError = null;
         LoadVideo(usingProxy ? proxy : row.Relative, position, resume: !videoPaused);
@@ -502,9 +520,9 @@ public partial class MainWindow : Window
     {
         lutFailure = null;
         RefreshThumbnailLook();
-        lutApplying = lutOn && Queue.SelectedItem is Row;
+        lutApplying = !gallery && lutOn && CurrentRow is Row;
         player?.SetLut(++lutRevision, lutOn ? lutCopy : null);
-        if (view == Kind.Photo && Queue.SelectedItem is Row)
+        if (!gallery && view == Kind.Photo && CurrentRow is Row)
         {
             frameError = null;
             RefreshPhotoLook(++ticket);
@@ -548,7 +566,7 @@ public partial class MainWindow : Window
 
     private void ReloadPreview(object sender, RoutedEventArgs args)
     {
-        if (busy || Queue.SelectedItem == null) return;
+        if (busy || CurrentRow == null) return;
         photos.Retry();
         thumbnailBases.Clear();
         thumbnailLooks.Clear();
@@ -596,17 +614,17 @@ public partial class MainWindow : Window
     private void MoveCursor(int delta)
     {
         if (busy || rows.Count == 0) return;
-        var before = Queue.SelectedIndex;
+        var before = CurrentIndex;
         var scroll = FindQueueVisual<ScrollViewer>(Queue);
         var offset = (strip ? scroll?.HorizontalOffset : scroll?.VerticalOffset) ?? 0;
-        Queue.SelectedIndex = Math.Clamp(before + delta, 0, rows.Count - 1);
-        if (scroll != null && before >= 0 && Queue.SelectedIndex != before)
+        SelectOnly(rows[Math.Clamp(before + delta, 0, rows.Count - 1)]);
+        if (!gallery && scroll != null && before >= 0 && CurrentIndex != before)
         {
             var grid = FindQueueVisual<ThumbnailGrid>(Queue);
-            if (strip && grid != null) { grid.Follow(before, Queue.SelectedIndex); return; }
-            else scroll.ScrollToVerticalOffset(offset + (grid?.RowShift(before, Queue.SelectedIndex) ?? delta));
+            if (strip && grid != null) { grid.Follow(before, CurrentIndex); return; }
+            else scroll.ScrollToVerticalOffset(offset + (grid?.RowShift(before, CurrentIndex) ?? delta));
         }
-        if (Queue.SelectedItem is Row row) Queue.ScrollIntoView(row);
+        if (CurrentRow is Row row) Queue.ScrollIntoView(row);
     }
 
     private Mark GetMark(string relative)
@@ -625,38 +643,42 @@ public partial class MainWindow : Window
     private void UnmarkClick(object sender, RoutedEventArgs args) => SetMark(Mark.None);
     private void SetMark(Mark mark)
     {
-        if (busy || undoingMark || Queue.SelectedItem is not Row row) return;
-        var previous = GetMark(row.Relative);
-        var baseline = PreviousMark(row.Relative, previous);
-        if (!ApplyMark(row.Relative, mark))
+        var action = mark switch { Mark.Pick => "标为已选", Mark.Reject => "标为排除", _ => "清除旗标" };
+        var targets = EditTargets(action);
+        if (targets.Length == 0) return;
+        var history = PreviousMarks(targets, mark);
+        if (!ApplyMarks(targets.Select(path => (path, mark)).ToArray()))
         {
-            if (PendingFor(row.Relative) == null) markBaselines.Remove(row.Relative);
+            foreach (var path in targets)
+                if (PendingFor(path) == null) markBaselines.Remove(path);
             return;
         }
-        if (!baseline.IsCompletedSuccessfully || baseline.Result != mark)
-        {
-            markHistory.Push(new(row.Relative, baseline, mark, catalog.Files[row.Relative].Stamp));
-        }
-        var advance = mark != Mark.None && session.AutoAdvance;
+        if (history.Length > 0) markHistory.Push(history);
+        var advance = mark != Mark.None && session.AutoAdvance && !MultiSelecting;
         if (Order.Field == SortField.Mark || Filter.Marks != 0) RefreshQueue(advance: advance);
         else
         {
             UpdateControls();
             if (advance) MoveCursor(1);
         }
+        if (targets.Length > 1) Status(KeyHint($"已为 {targets.Length} 项素材{action}，撤销", WorkAction.Undo));
     }
 
-    private bool ApplyMark(string relative, Mark mark)
+    private bool ApplyMarks((string Path, Mark Value)[] changes)
     {
-        var previous = GetMark(relative);
-        if (UsesStandardGrades(relative))
+        var previous = changes.Select(item => GetMark(item.Path)).ToArray();
+        if (!QueueGrades(changes.Select(item => (item.Path, new GradeChange(Flag: item.Value))))) return false;
+        for (var index = 0; index < changes.Length; index++)
         {
-            if (!QueueGrade(relative, new(Flag: mark))) return false;
+            var (relative, mark) = changes[index];
+            if (!UsesStandardGrades(relative))
+            {
+                if (mark == Mark.None) session.Marks.Remove(relative);
+                else session.Marks[relative] = new(mark, catalog.Files[relative].Stamp);
+            }
+            CountChange(previous[index], mark);
+            if (visibleRows.TryGetValue(relative, out var row)) row.Mark = mark;
         }
-        else if (mark == Mark.None) session.Marks.Remove(relative);
-        else session.Marks[relative] = new(mark, catalog.Files[relative].Stamp);
-        CountChange(previous, mark);
-        if (visibleRows.TryGetValue(relative, out var row)) row.Mark = mark;
         QueueSave();
         return true;
     }
@@ -685,7 +707,7 @@ public partial class MainWindow : Window
 
     private void EditAttachments(object sender, RoutedEventArgs args)
     {
-        if (busy || Queue.SelectedItem is not Row row) return;
+        if (busy || SelectionSize != 1 || CurrentRow is not Row row) return;
         EditLinks(row.Relative);
         ShowCurrent(true);
         UpdateControls();
@@ -830,14 +852,14 @@ public partial class MainWindow : Window
 
     private void UpdateControls()
     {
-        var hasItem = Queue.SelectedItem is Row;
+        var hasItem = CurrentRow is Row;
         PickTotals.Text = $"已选 {selected}   ·   已排除 {rejected}";
         UpdateBrowseIndicators();
         PhotoTab.Foreground = (Brush)FindResource(view == Kind.Photo ? "Accent" : "Ink");
         VideoTab.Foreground = (Brush)FindResource(view == Kind.Video ? "Accent" : "Ink");
-        Queue.IsEnabled = PhotoTab.IsEnabled = VideoTab.IsEnabled = AutoBox.IsEnabled = RecursiveBox.IsEnabled = !busy && root != null;
+        Queue.IsEnabled = PhotoTab.IsEnabled = VideoTab.IsEnabled = RecursiveBox.IsEnabled = !busy && root != null;
         StripButton.IsEnabled = QueueTextButton.IsEnabled = QueueGridButton.IsEnabled = !busy;
-        ReloadButton.Visibility = Viewport.ActualWidth < 620 && view == Kind.Video && hasItem ? Visibility.Collapsed : Visibility.Visible;
+        ReloadButton.Visibility = !gallery && Viewport.ActualWidth < 620 && view == Kind.Video && hasItem ? Visibility.Collapsed : Visibility.Visible;
         OpenButton.IsEnabled = !busy && !libraryBusy;
         ArchiveButton.IsEnabled = !busy && journalAvailable && journal.Pending == null && legacyWarning.Length == 0 &&
             (selected + rejected > 0 || captureLoading);
@@ -848,7 +870,8 @@ public partial class MainWindow : Window
         RecoveryButton.IsEnabled = !busy && journalAvailable;
         RecoveryButton.Visibility = journal.Pending != null ? Visibility.Visible : Visibility.Collapsed;
         PickButton.IsEnabled = RejectButton.IsEnabled = UnmarkButton.IsEnabled = AttachmentButton.IsEnabled = !busy && hasItem;
-        AttachmentButton.Content = Queue.SelectedItem is Row row ? "附属文件 · " + attached[row.Relative].Count() : "附属文件";
+        AttachmentButton.Content = CurrentRow is Row row ? "附属文件 · " + attached[row.Relative].Count() : "附属文件";
+        UpdateSelectionTools();
         PlayButton.IsEnabled = Timeline.IsEnabled = SoundButton.IsEnabled = !busy && videoReady;
         SpeedButton.IsEnabled = SpeedMenuButton.IsEnabled = !busy && videoReady;
         SwitchEmptyMode.IsEnabled = !busy;
@@ -894,6 +917,7 @@ public partial class MainWindow : Window
 
     private void OnClosed(object? sender, EventArgs args)
     {
+        if (galleryWidthChanged) SaveUi();
         CancelTransportInput();
         PauseThumbnails();
         thumbnailVideo.Stop();
@@ -926,6 +950,18 @@ public partial class MainWindow : Window
         }
         public string Relative { get; } = relative;
         public string Name => Path.GetFileName(Relative);
+        public int Index { get; } = number - 1;
+        public string Format { get; init; } = "";
+        public bool IsCurrent
+        {
+            get;
+            set
+            {
+                if (field == value) return;
+                field = value;
+                PropertyChanged?.Invoke(this, new(nameof(IsCurrent)));
+            }
+        }
         public string Number => number.ToString("000");
         public string Badge => Mark switch { Mark.Pick => "已选", Mark.Reject => "排除", _ => "" };
         public string BadgeColor => Mark == Mark.Pick ? "#82E6CF" : "#FFC194";
